@@ -1,0 +1,4 @@
+# gpui 0.3 tracks the latest stable Rust and does not build on older ones.
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]

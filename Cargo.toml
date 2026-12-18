@@ -1,0 +1,43 @@
+[workspace]
+members = ["crates/*"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT"
+repository = "https://github.com/spider-rs/spider-orb-desktop"
+
+# Every outside crate comes from crates.io. crates/orb_core/tests/public_code_only.rs
+# fails on a git source or a path outside this workspace.
+[workspace.dependencies]
+orb_core = { path = "crates/orb_core" }
+orb_api = { path = "crates/orb_api" }
+orb_fixture = { path = "crates/orb_fixture" }
+spider-browser = { version = "0.4.0", default-features = false }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "io-util"] }
+tokio-tungstenite = "0.24"
+futures-util = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+anyhow = "1"
+base64 = "0.22"
+url = "2"
+keyring = "4"
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+gpui = "=0.3.0"
+gpui_platform = { version = "=0.3.0", features = ["font-kit", "runtime_shaders", "wayland", "x11"] }
+gpui-component = "1.0.0"
+gpui-kit-assets = "1.0.0"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.release]
+lto = "thin"
+strip = true

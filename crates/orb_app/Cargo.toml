@@ -1,0 +1,24 @@
+[package]
+name = "orb_app"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "spider-orb"
+path = "src/main.rs"
+
+[dependencies]
+orb_core.workspace = true
+orb_api.workspace = true
+anyhow.workspace = true
+serde_json.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true
+gpui-component.workspace = true
+gpui-kit-assets.workspace = true
+
+[dev-dependencies]
+orb_fixture.workspace = true
+gpui = { workspace = true, features = ["test-support"] }

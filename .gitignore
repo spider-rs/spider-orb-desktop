@@ -1,0 +1,7 @@
+/target
+/dist
+graphify-out/
+.DS_Store
+*.dmg
+.env
+.env.*
