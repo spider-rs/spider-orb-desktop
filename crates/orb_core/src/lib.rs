@@ -13,6 +13,7 @@ mod entry;
 mod errors;
 mod events;
 pub mod key;
+mod line;
 mod link;
 pub mod links;
 pub mod server;
@@ -195,6 +196,8 @@ pub struct SessionSnapshot {
     pub opened_at: SystemTime,
     /// Whether live pictures are being taken.
     pub live: bool,
+    /// True while the page does not answer. It clears by itself when the page does.
+    pub busy: bool,
     /// The number of the newest picture, 0 when there is none yet.
     pub frame_seq: u64,
 }
@@ -251,6 +254,8 @@ pub enum Command {
     Back,
     Forward,
     Reload,
+    /// Give up on the load that is running. It goes ahead of everything queued.
+    Stop,
     /// Positions are in the remote page's CSS pixels.
     Click {
         x: f64,

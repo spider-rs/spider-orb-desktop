@@ -4,7 +4,7 @@ use gpui::{Context, IntoElement, ParentElement as _, SharedString, Styled as _, 
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::Input;
 use gpui_component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _, h_flex};
-use orb_core::{Command, SessionSnapshot};
+use orb_core::{Command, SessionSnapshot, SessionState};
 
 use crate::workspace::Workspace;
 
@@ -17,6 +17,7 @@ impl Workspace {
         let theme = cx.theme();
         let (bar, border) = (theme.muted, theme.border);
         let open = current.is_some_and(|s| s.state.is_open());
+        let loading = current.is_some_and(|s| s.state == SessionState::Loading);
         let page_button = |id: &'static str, icon: IconName, label: &'static str| {
             Button::new(id)
                 .ghost()
@@ -42,10 +43,13 @@ impl Workspace {
                 page_button("forward", IconName::ArrowRight, "Forward")
                     .on_click(cx.listener(|this, _, _, _| this.send(Command::Forward))),
             )
-            .child(
+            .child(if loading {
+                page_button("stop", IconName::Close, "Stop loading")
+                    .on_click(cx.listener(|this, _, _, _| this.send(Command::Stop)))
+            } else {
                 page_button("reload", IconName::RotateCw, "Reload")
-                    .on_click(cx.listener(|this, _, _, _| this.reload())),
-            )
+                    .on_click(cx.listener(|this, _, _, _| this.reload()))
+            })
             .child(
                 div().flex_1().min_w_0().mx_2().child(
                     Input::new(&self.address)

@@ -136,7 +136,8 @@ fn the_chosen_options_reach_the_service() {
     assert_eq!(query["s"], "2");
     assert_eq!(query["country"], "US");
     assert_eq!(query["record"], "true");
-    assert!(!query.contains_key("ai_captcha"));
+    // Left out, the service would solve.
+    assert_eq!(query["ai_captcha"], "false");
     let size = last_call(&fixture, "Emulation.setDeviceMetricsOverride");
     assert_eq!(
         (size["width"].clone(), size["height"].clone()),
@@ -938,4 +939,220 @@ fn the_update_stream_ends_with_the_last_handle() {
     });
     assert!(ended);
     until("the socket to close", || fixture.open_sockets() == 0);
+}
+
+/// Every mouse event of one kind that the fixture was sent.
+fn mouse(fixture: &Fixture, kind: &str) -> Vec<Value> {
+    fixture
+        .calls_to("Input.dispatchMouseEvent")
+        .into_iter()
+        .filter(|call| call["type"] == kind)
+        .collect()
+}
+
+#[test]
+fn a_new_address_takes_the_place_of_a_load_that_hangs() {
+    let (fixture, sessions, id) = ready();
+    fixture.page("https://example.com/next", Page::new("Next"));
+    fixture.leave_unanswered(&["Page.navigate"]);
+    sessions.send(id, Command::Navigate("https://example.com/slow".into()));
+    until("the slow load", || {
+        fixture.calls_to("Page.navigate").len() == 1
+    });
+
+    // Input goes through while the page loads.
+    sessions.send(id, Command::Click { x: 5.0, y: 6.0 });
+    until("the click", || !mouse(&fixture, "mouseReleased").is_empty());
+    assert_eq!(sessions.get(id).unwrap().state, SessionState::Loading);
+
+    fixture.leave_unanswered(&[]);
+    let asked = Instant::now();
+    sessions.send(id, Command::Navigate("https://example.com/next".into()));
+    until("the next page", || {
+        let now = sessions.get(id).unwrap();
+        now.title == "Next" && now.state == SessionState::Ready
+    });
+    assert!(asked.elapsed() < Duration::from_secs(3));
+}
+
+#[test]
+fn a_load_can_be_stopped() {
+    let (fixture, sessions, id) = ready();
+    // The page is told to stop as well, and whether it answers makes no difference.
+    fixture.leave_unanswered(&["Page.navigate", "Page.stopLoading"]);
+    sessions.send(id, Command::Navigate("https://example.com/slow".into()));
+    until("the load to start", || {
+        sessions.get(id).unwrap().state == SessionState::Loading
+    });
+    let asked = Instant::now();
+    sessions.send(id, Command::Stop);
+    until("the load to stop", || {
+        sessions.get(id).unwrap().state == SessionState::Ready
+    });
+    assert!(asked.elapsed() < Duration::from_secs(2));
+    assert!(log_has(&sessions, id, LogKind::Navigation, "Stopped"));
+    until("the page to be told", || {
+        !fixture.calls_to("Page.stopLoading").is_empty()
+    });
+
+    // With nothing loading there is nothing to stop, and nothing is said.
+    let lines = sessions.log(id).len();
+    sessions.send(id, Command::Stop);
+    block_on(sessions.request(id, Request::Html)).unwrap();
+    assert_eq!(sessions.log(id).len(), lines);
+}
+
+#[test]
+fn a_page_that_ignores_a_click_holds_up_neither_the_next_address_nor_closing() {
+    let (fixture, sessions, id) = ready();
+    fixture.page("https://example.com/next", Page::new("Next"));
+    fixture.leave_unanswered(&["Input.dispatchMouseEvent"]);
+    // Four clicks share one wait. With a wait for each this would take a minute.
+    for _ in 0..4 {
+        sessions.send(id, Command::Click { x: 5.0, y: 6.0 });
+    }
+    // The button goes down and up even though no answer comes.
+    until("the whole click", || {
+        !mouse(&fixture, "mouseReleased").is_empty()
+    });
+    until("the page to count as busy", || {
+        sessions.get(id).unwrap().busy
+    });
+
+    let asked = Instant::now();
+    sessions.send(id, Command::Navigate("https://example.com/next".into()));
+    until("the next page", || {
+        let now = sessions.get(id).unwrap();
+        now.title == "Next" && now.state == SessionState::Ready
+    });
+    assert!(asked.elapsed() < Duration::from_secs(4));
+    assert!(!sessions.get(id).unwrap().busy);
+
+    sessions.send(id, Command::Click { x: 5.0, y: 6.0 });
+    let asked = Instant::now();
+    sessions.send(id, Command::Close);
+    until("the session to close", || {
+        sessions.get(id).unwrap().state == SessionState::Closed
+    });
+    assert!(asked.elapsed() < Duration::from_secs(4));
+}
+
+#[test]
+fn a_fast_scroll_arrives_whole_in_few_calls() {
+    let (fixture, sessions, id) = ready();
+    for _ in 0..200 {
+        sessions.send(id, Command::Scroll { dx: 0.0, dy: 12.0 });
+    }
+    block_on(sessions.request(id, Request::Html)).unwrap();
+    let turns = mouse(&fixture, "mouseWheel");
+    let total: f64 = turns
+        .iter()
+        .filter_map(|turn| turn["deltaY"].as_f64())
+        .sum();
+    assert_eq!(total, 2400.0);
+    assert!(turns.len() < 200, "{} calls", turns.len());
+}
+
+#[test]
+fn a_question_waits_for_every_command_before_it() {
+    let (fixture, sessions, id) = ready();
+    fixture.page(
+        "https://example.com/item",
+        Page::new("Item").html("<p>one item</p>"),
+    );
+    sessions.send(id, Command::Navigate("https://example.com/item".into()));
+    sessions.send(id, Command::Click { x: 1.0, y: 1.0 });
+    sessions.send(id, Command::Type("a".into()));
+    sessions.send(id, Command::Key("Enter".into()));
+    sessions.send(id, Command::Scroll { dx: 0.0, dy: 5.0 });
+    let html = block_on(sessions.request(id, Request::Html)).unwrap();
+    assert_eq!(html, Reply::Html("<p>one item</p>".into()));
+    assert_eq!(mouse(&fixture, "mouseReleased").len(), 1);
+    assert_eq!(mouse(&fixture, "mouseWheel").len(), 1);
+    assert_eq!(fixture.calls_to("Input.insertText").len(), 1);
+    assert_eq!(fixture.calls_to("Input.dispatchKeyEvent").len(), 2);
+
+    // A load that fails has said so by the time the question after it is answered.
+    sessions.send(id, Command::Navigate("nowhere.invalid".into()));
+    sessions.send(id, Command::Scroll { dx: 0.0, dy: 5.0 });
+    block_on(sessions.request(id, Request::Html)).unwrap();
+    assert!(log_has(&sessions, id, LogKind::Error, "did not load"));
+}
+
+#[test]
+fn input_the_page_never_took_is_an_error_before_the_next_answer() {
+    let (fixture, sessions, id) = ready();
+    fixture.leave_unanswered(&["Input.dispatchMouseEvent"]);
+    sessions.send(id, Command::Click { x: 1.0, y: 1.0 });
+    sessions.send(id, Command::Type("late".into()));
+    block_on(sessions.request(id, Request::Html)).unwrap();
+    assert!(log_has(
+        &sessions,
+        id,
+        LogKind::Error,
+        "did not answer in time"
+    ));
+    assert!(log_has(&sessions, id, LogKind::Error, "One click or key"));
+    // It was meant for the page as it looked then.
+    assert!(fixture.calls_to("Input.insertText").is_empty());
+}
+
+#[test]
+fn whoever_waits_for_a_command_hears_when_it_is_left_out() {
+    let (fixture, sessions, id) = ready();
+    fixture.page("https://example.com/next", Page::new("Next"));
+    fixture.leave_unanswered(&["Input.dispatchMouseEvent", "Page.navigate"]);
+    let slow = sessions.run(id, Command::Navigate("https://example.com/slow".into()));
+    until("the slow load", || {
+        fixture.calls_to("Page.navigate").len() == 1
+    });
+    let click = sessions.run(id, Command::Click { x: 1.0, y: 1.0 });
+    let key = sessions.run(id, Command::Key("a".into()));
+    until("the click", || !mouse(&fixture, "mousePressed").is_empty());
+    fixture.leave_unanswered(&["Input.dispatchMouseEvent"]);
+    let next = sessions.run(id, Command::Navigate("https://example.com/next".into()));
+    for left_out in [block_on(slow), block_on(click), block_on(key)] {
+        let error = left_out.unwrap_err().to_string();
+        assert!(error.contains("left out"), "{error}");
+    }
+    block_on(next).unwrap();
+    assert_eq!(sessions.get(id).unwrap().title, "Next");
+    // Nothing is loading, and that is no failure.
+    block_on(sessions.run(id, Command::Stop)).unwrap();
+}
+
+#[test]
+fn pictures_go_on_while_the_page_does_not_say_where_it_is() {
+    let (fixture, sessions, id) = ready();
+    until("a picture", || sessions.frame(id).is_some());
+    fixture.leave_unanswered(&["Runtime.evaluate"]);
+    until("the page to count as busy", || {
+        sessions.get(id).unwrap().busy
+    });
+    // Long enough to have waited on the page if the two were tied together.
+    let before = sessions.frame(id).unwrap().seq;
+    thread::sleep(Duration::from_millis(700));
+    assert!(sessions.frame(id).unwrap().seq >= before + 3);
+
+    fixture.leave_unanswered(&[]);
+    until("the page to answer again", || {
+        !sessions.get(id).unwrap().busy
+    });
+}
+
+#[test]
+fn a_page_that_sends_no_picture_is_asked_for_one() {
+    let (fixture, sessions, id) = ready();
+    until("a picture", || sessions.frame(id).is_some());
+    fixture.hold_screencast(true);
+    thread::sleep(Duration::from_millis(100));
+    let before = sessions.frame(id).unwrap().seq;
+    sessions.send(id, Command::Navigate("https://example.com/".into()));
+    until("the picture of the new page", || {
+        sessions.frame(id).unwrap().seq > before
+    });
+    assert_eq!(fixture.calls_to("Page.captureScreenshot").len(), 1);
+    // One is enough: nothing has happened since.
+    thread::sleep(Duration::from_millis(1500));
+    assert_eq!(fixture.calls_to("Page.captureScreenshot").len(), 1);
 }

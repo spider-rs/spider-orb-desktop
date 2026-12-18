@@ -25,6 +25,12 @@ impl Workspace {
         if log.is_empty() {
             return hint("Nothing has happened yet.", cx);
         }
+        // The scroll still holds where the list stood when it was last drawn. If that was
+        // its end, it goes on to the new end. Someone reading further up is left there.
+        let below = self.log_scroll.max_offset().y + self.log_scroll.offset().y;
+        if below < px(4.) {
+            self.log_scroll.scroll_to_bottom();
+        }
         let theme = cx.theme();
         let (muted, danger, text) = (theme.muted_foreground, theme.danger, theme.foreground);
         let mono = theme.mono_font_family.clone();

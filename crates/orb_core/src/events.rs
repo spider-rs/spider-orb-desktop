@@ -201,10 +201,15 @@ fn captcha_line(method: &str, params: &Value) -> Option<String> {
         },
         "Spider.captchaSolved" => "The CAPTCHA is solved.".to_string(),
         "Spider.captchaFailed" => match params.get("reason").and_then(Value::as_str) {
-            Some(reason) if !reason.trim().is_empty() => {
-                format!("Could not solve the CAPTCHA: {}", reason.trim())
+            // The service says this when it stops looking, whatever the cause, and a
+            // page that is fine after all can be behind it.
+            Some(reason) if !reason.trim().is_empty() && reason != "max rounds exceeded" => {
+                format!(
+                    "The CAPTCHA was not solved: {}. If the page looks right, carry on.",
+                    reason.trim().trim_end_matches('.')
+                )
             }
-            _ => "Could not solve the CAPTCHA.".to_string(),
+            _ => "The CAPTCHA was not solved. If the page looks right, carry on.".to_string(),
         },
         _ => return None,
     })
@@ -250,7 +255,15 @@ mod tests {
         );
         assert_eq!(
             line("Spider.captchaFailed", json!({"reason": "timed out"})).unwrap(),
-            "Could not solve the CAPTCHA: timed out"
+            "The CAPTCHA was not solved: timed out. If the page looks right, carry on."
+        );
+        assert_eq!(
+            line(
+                "Spider.captchaFailed",
+                json!({"reason": "max rounds exceeded"})
+            )
+            .unwrap(),
+            "The CAPTCHA was not solved. If the page looks right, carry on."
         );
         assert_eq!(line("Spider.somethingElse", json!({})), None);
     }

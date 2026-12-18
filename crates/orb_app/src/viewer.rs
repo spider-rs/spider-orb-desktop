@@ -71,6 +71,7 @@ impl Workspace {
         let Some((_, x, y)) = self.page_point(event.position) else {
             return;
         };
+        self.hovered_to = Some((x, y));
         self.send(if event.click_count >= 2 {
             Command::DoubleClick { x, y }
         } else {
@@ -84,17 +85,24 @@ impl Workspace {
         }
         if let Some((_, x, y)) = self.page_point(event.position) {
             self.hovered_at = Instant::now();
+            self.hovered_to = Some((x, y));
             self.send(Command::Hover { x, y });
         }
     }
 
-    fn on_scroll_wheel(&mut self, event: &ScrollEvent) {
-        let Some((fit, _, _)) = self.page_point(event.position) else {
+    pub(crate) fn on_scroll_wheel(&mut self, event: &ScrollEvent) {
+        let Some((fit, x, y)) = self.page_point(event.position) else {
             return;
         };
         let moved = event.delta.pixel_delta(px(WHEEL_LINE));
         let (dx, dy) = fit.to_scroll(f64::from(moved.x), f64::from(moved.y));
         if dx != 0. || dy != 0. {
+            // The page scrolls what is under its pointer, and the last movement may
+            // have been too soon after another to be sent.
+            if self.hovered_to != Some((x, y)) {
+                self.hovered_to = Some((x, y));
+                self.send(Command::Hover { x, y });
+            }
             self.send(Command::Scroll { dx, dy });
         }
     }
@@ -120,7 +128,7 @@ impl Workspace {
     ) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let (ground, ring) = (theme.muted, theme.ring);
-        let loading = current.is_some_and(|s| s.state == SessionState::Loading);
+        let loading = current.is_some_and(|s| s.state == SessionState::Loading || s.busy);
         let shown = self
             .picture
             .as_ref()
@@ -189,7 +197,7 @@ impl Workspace {
                         Progress::new("page-loading")
                             .loading(true)
                             .h(px(2.))
-                            .accessibility_label("The page is loading"),
+                            .accessibility_label("The page is loading or busy"),
                     ),
                 )
             })

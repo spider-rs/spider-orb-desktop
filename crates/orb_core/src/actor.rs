@@ -3,6 +3,7 @@
 
 use std::collections::VecDeque;
 use std::convert::Infallible;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
@@ -10,15 +11,16 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use spider_browser::protocol::transport::{Transport, TransportOptions};
 use spider_browser::{SpiderError, SpiderEventEmitter};
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, MissedTickBehavior, sleep, sleep_until, timeout};
 
 use crate::entry::{Entry, Msg, Pictures};
 use crate::errors::from_sdk;
 use crate::events::{self, METER_ID, decode};
+use crate::line::{Kind, Line, left_out};
 use crate::link::Link;
-use crate::{Command, Config, LogKind, OrbError, Reply, Request, SessionState};
+use crate::{Captcha, Command, Config, LogKind, OrbError, Reply, Request, SessionState};
 
 const PUBLIC_SERVICE: &str = "wss://browser.spider.cloud";
 const CONNECT_TIMEOUT_MS: u64 = 30_000;
@@ -36,6 +38,53 @@ const SCREENCAST_GAP: Duration = Duration::from_millis(66);
 const SETTLE: Duration = Duration::from_secs(10);
 const READ_PAGE: &str = "JSON.stringify([location.href, document.title])";
 const LOOK: &str = include_str!("look.js");
+
+/// The page counts as busy when it has not answered for this long.
+const NOTICE: Duration = Duration::from_secs(1);
+/// How much longer a click or a key waits before it is given up on. A heavy page can
+/// leave the browser silent for 14 seconds while it loads.
+const PATIENCE: Duration = Duration::from_secs(15);
+/// How long a new address waits for a click or a key sent before it.
+const INPUT_GRACE: Duration = Duration::from_secs(1);
+/// How long a new address waits for a question asked before it.
+const READ_GRACE: Duration = Duration::from_secs(5);
+/// How long closing waits for what was sent before it.
+const CLOSE_GRACE: Duration = Duration::from_secs(1);
+/// How soon after a load or a click a picture should come. Without one, one is asked for.
+const PICTURE_DUE: Duration = Duration::from_secs(2);
+/// The shortest pause between two pictures asked for that way.
+const PICTURE_AGAIN: Duration = Duration::from_secs(5);
+/// How long the timer leaves a page alone that did not say where it is.
+const READ_AGAIN: Duration = Duration::from_secs(5);
+
+/// Whoever waits to hear how a command went, if anyone does.
+type Waiting = Option<oneshot::Sender<Result<(), OrbError>>>;
+
+fn tell(waiting: &mut Waiting, result: Result<(), OrbError>) {
+    if let Some(reply) = waiting.take() {
+        let _ = reply.send(result);
+    }
+}
+
+/// Work that is under way, if any.
+type Lane<'a, T> = Option<Pin<Box<dyn Future<Output = T> + Send + 'a>>>;
+
+/// Wait for a lane's work. An empty lane never finishes.
+async fn run_lane<T>(lane: &mut Lane<'_, T>) -> T {
+    match lane {
+        Some(work) => work.await,
+        None => std::future::pending().await,
+    }
+}
+
+fn no_answer(left_out: usize) -> String {
+    let also = match left_out {
+        0 => String::new(),
+        1 => " One click or key sent after it was left out.".to_string(),
+        n => format!(" {n} clicks and keys sent after it were left out."),
+    };
+    format!("The page is busy and did not answer in time.{also}")
+}
 
 /// How a session came to its end.
 enum Outcome {
@@ -152,6 +201,15 @@ async fn drive(
     }
 }
 
+/// What the timer remembers from one tick to the next.
+#[derive(Default)]
+struct Reads {
+    /// When the page last failed to say where it is. Empty once it answers.
+    missed: Option<Instant>,
+    /// When a missing picture was last asked for.
+    asked: Option<Instant>,
+}
+
 /// A live connection: the socket, the protocol session and the tasks that feed it.
 struct Conn {
     entry: Arc<Entry>,
@@ -167,6 +225,10 @@ struct Conn {
     born: Instant,
     /// When the screencast last started, in milliseconds since `born`.
     screencast_started: AtomicU64,
+    /// When a picture was last called for, in milliseconds since `born`, and the
+    /// number of the newest one at that time. The time is 0 when none is due.
+    picture_due: AtomicU64,
+    picture_before: AtomicU64,
 }
 
 impl Drop for Conn {
@@ -201,7 +263,12 @@ impl Conn {
                     .unwrap_or_else(|| PUBLIC_SERVICE.to_string()),
                 browser: options.browser.as_str().to_string(),
                 url: options.url.as_deref().and_then(with_scheme),
-                captcha: Some(options.captcha.as_str().to_string()),
+                // The SDK leaves "off" out of the address, and the service solves when
+                // it is told nothing. The service takes "false" for the same thing.
+                captcha: Some(match options.captcha {
+                    Captcha::Off => "false".to_string(),
+                    other => other.as_str().to_string(),
+                }),
                 stealth_level: u32::from(options.stealth),
                 connect_timeout_ms: CONNECT_TIMEOUT_MS,
                 command_timeout_ms: COMMAND_TIMEOUT_MS,
@@ -258,6 +325,8 @@ impl Conn {
             record: options.record,
             born: Instant::now(),
             screencast_started: AtomicU64::new(0),
+            picture_due: AtomicU64::new(0),
+            picture_before: AtomicU64::new(0),
         };
         conn.link
             .attach()
@@ -357,40 +426,216 @@ impl Conn {
         waiting
     }
 
-    /// Run queued work in order until the session is closed.
+    /// Run queued work until the session is closed.
+    ///
+    /// Work starts in the order it was sent, in three lanes that run side by side:
+    /// one page load, one piece of input, one question. So a person can click, scroll
+    /// or go somewhere else while a page loads or does not answer.
+    ///
+    /// A question is the one thing that waits for everything before it, loads
+    /// included, so its answer is about the page those led to.
     async fn commands(
         &self,
         queue: &mut mpsc::UnboundedReceiver<Msg>,
-        mut pending: VecDeque<Msg>,
+        pending: VecDeque<Msg>,
     ) -> Outcome {
+        let mut line = Line::new(pending);
+        let mut load: Lane<'_, Result<(), OrbError>> = None;
+        let mut load_for: Waiting = None;
+        let mut input: Lane<'_, Option<Result<(), OrbError>>> = None;
+        let mut input_for: Waiting = None;
+        // A setting runs in the input lane, but nothing cuts it short.
+        let mut input_is_setting = false;
+        let mut read: Lane<'_, ()> = None;
+        let mut read_cut = Arc::new(Notify::new());
+        // Since when a load has waited without anything in its way coming to an end.
+        let mut held: Option<Instant> = None;
+        let mut close_by: Option<Instant> = None;
         loop {
-            let next = match pending.pop_front() {
-                Some(next) => Some(next),
-                None => queue.recv().await,
-            };
-            match next {
-                None => return Outcome::Closed,
-                Some(Msg::Command(Command::Close)) => {
+            if line.load_is_coming() {
+                let waited = held.get_or_insert_with(Instant::now).elapsed();
+                // All the clicks and keys ahead of it share one wait. On a page that
+                // does not answer, a wait for each would add up to minutes.
+                if input.is_some() && !input_is_setting && waited >= INPUT_GRACE {
+                    input = None;
+                    tell(&mut input_for, Err(left_out()));
+                    line.drop_input();
+                }
+                if read.is_some() && waited >= READ_GRACE {
+                    read_cut.notify_one();
+                }
+            } else {
+                held = None;
+            }
+            while let Some(kind) = line.next() {
+                match kind {
+                    Kind::Load if read.is_some() => break,
+                    Kind::Load if input.is_some() && !input_is_setting => break,
+                    Kind::Input | Kind::Setting if input.is_some() => break,
+                    Kind::Read if load.is_some() || input.is_some() || read.is_some() => break,
+                    _ => {}
+                }
+                let (command, waiting) = match line.pop() {
+                    Some(Msg::Command(command)) => (command, None),
+                    Some(Msg::Run(command, reply)) => (command, Some(reply)),
+                    Some(Msg::Request(request, reply)) => {
+                        read_cut = Arc::new(Notify::new());
+                        read = Some(Box::pin(self.reply(request, reply, Arc::clone(&read_cut))));
+                        continue;
+                    }
+                    None => break,
+                };
+                if kind == Kind::Load {
+                    held = None;
+                    // This drops a load that is still running.
+                    load = Some(Box::pin(self.load(command)));
+                    tell(&mut load_for, Err(left_out()));
+                    load_for = waiting;
+                } else {
+                    input_is_setting = kind == Kind::Setting;
+                    input = Some(Box::pin(self.input(command)));
+                    input_for = waiting;
+                }
+            }
+
+            if let Some(close_by) = close_by {
+                let idle = line.is_empty() && load.is_none() && input.is_none() && read.is_none();
+                if idle || Instant::now() >= close_by {
                     self.last_meter().await;
                     return Outcome::Closed;
                 }
-                Some(Msg::Command(command)) => {
-                    if let Err(error) = self.run(command).await {
-                        self.entry.log(LogKind::Error, error.to_string());
+            }
+
+            let grace = if input.is_some() && !input_is_setting {
+                INPUT_GRACE
+            } else {
+                READ_GRACE
+            };
+            // Once a read has been cut it ends by itself, and needs no more waking.
+            let held_until = held
+                .map(|since| since + grace)
+                .filter(|until| *until > Instant::now());
+            let wake = held_until.into_iter().chain(close_by).min();
+
+            // The load is looked at before the input, so that a click sent after an
+            // address reaches the service after it too.
+            tokio::select! {
+                biased;
+                message = queue.recv() => match message {
+                    None => return Outcome::Closed,
+                    Some(Msg::Command(Command::Close) | Msg::Run(Command::Close, _)) => {
+                        close_by.get_or_insert_with(|| Instant::now() + CLOSE_GRACE);
                     }
-                }
-                Some(Msg::Run(command, reply)) => {
-                    let result = self.run(command).await;
-                    if let Err(error) = &result {
-                        self.entry.log(LogKind::Error, error.to_string());
+                    Some(message @ (Msg::Command(Command::Stop) | Msg::Run(Command::Stop, _))) => {
+                        let waiting = line.drop_load();
+                        if load.take().is_some() || waiting {
+                            held = None;
+                            tell(&mut load_for, Err(left_out()));
+                            self.stopped();
+                        }
+                        if let Msg::Run(_, reply) = message {
+                            let _ = reply.send(Ok(()));
+                        }
                     }
-                    let _ = reply.send(result);
+                    Some(message) => line.push(message),
+                },
+                result = run_lane(&mut load) => {
+                    load = None;
+                    tell(&mut load_for, result);
                 }
-                Some(Msg::Request(request, reply)) => {
-                    let _ = reply.send(self.answer(request).await);
+                result = run_lane(&mut input) => {
+                    input = None;
+                    // The page answers, so what comes next gets its own time.
+                    held = None;
+                    let result = result.unwrap_or_else(|| {
+                        let text = no_answer(line.drop_input());
+                        self.entry.log(LogKind::Error, text.clone());
+                        Err(OrbError::Other(text))
+                    });
+                    tell(&mut input_for, result);
                 }
+                () = run_lane(&mut read) => read = None,
+                () = sleep_until(wake.unwrap_or_else(Instant::now)), if wake.is_some() => {}
             }
         }
+    }
+
+    /// Run one load to its end. Whatever comes of it, the session is ready after.
+    async fn load(&self, command: Command) -> Result<(), OrbError> {
+        let entry = &self.entry;
+        self.set_busy(false);
+        entry.update(|snapshot| snapshot.state = SessionState::Loading);
+        let result = self.run(command).await;
+        if let Err(error) = &result {
+            entry.log(LogKind::Error, error.to_string());
+        }
+        entry.update(|snapshot| {
+            if snapshot.state == SessionState::Loading {
+                snapshot.state = SessionState::Ready;
+            }
+        });
+        self.expect_picture();
+        result
+    }
+
+    /// The person gave up on a load. The page is told too, but a page in the middle of
+    /// loading may not answer for a long time, so nothing waits for that.
+    fn stopped(&self) {
+        let link = Arc::clone(&self.link);
+        tokio::spawn(async move {
+            let _ = link.command("Page.stopLoading", json!({})).await;
+        });
+        let entry = &self.entry;
+        entry.log(LogKind::Navigation, "Stopped loading.");
+        entry.update(|snapshot| snapshot.state = SessionState::Ready);
+        self.after_input();
+        self.expect_picture();
+    }
+
+    /// Do one thing on the page. `None` when the page did not answer in time.
+    async fn input(&self, command: Command) -> Option<Result<(), OrbError>> {
+        if matches!(command, Command::Hover { .. }) {
+            // Where the pointer rests is worth no wait and no words.
+            let _ = timeout(QUICK, self.run(command)).await;
+            return Some(Ok(()));
+        }
+        let mut work = Box::pin(self.run(command));
+        let result = match timeout(NOTICE, &mut work).await {
+            Ok(result) => result,
+            Err(_) => {
+                self.set_busy(true);
+                match timeout(PATIENCE, work).await {
+                    Ok(result) => result,
+                    Err(_) => return None,
+                }
+            }
+        };
+        self.set_busy(false);
+        if let Err(error) = &result {
+            self.entry.log(LogKind::Error, error.to_string());
+        }
+        Some(result)
+    }
+
+    /// Answer one question, unless whoever asked has gone or a load has waited long
+    /// enough for it.
+    async fn reply(
+        &self,
+        request: Request,
+        mut reply: oneshot::Sender<Result<Reply, OrbError>>,
+        cut: Arc<Notify>,
+    ) {
+        let answer = tokio::select! {
+            biased;
+            _ = reply.closed() => return,
+            answer = self.answer(request) => answer,
+            _ = cut.notified() => Err(OrbError::Timeout),
+        };
+        let _ = reply.send(answer);
+    }
+
+    fn set_busy(&self, busy: bool) {
+        self.entry.update(|snapshot| snapshot.busy = busy);
     }
 
     async fn run(&self, command: Command) -> Result<(), OrbError> {
@@ -400,9 +645,9 @@ impl Conn {
             Command::Back => self.travel(-1).await,
             Command::Forward => self.travel(1).await,
             Command::Reload => {
-                entry.update(|snapshot| snapshot.state = SessionState::Loading);
+                entry.log(LogKind::Navigation, "Reloading");
                 let result = self.link.reload().await;
-                self.settle().await;
+                self.settle(result.is_ok()).await;
                 result.map_err(|error| self.fault(error))
             }
             Command::Click { x, y } => {
@@ -424,11 +669,11 @@ impl Conn {
                     .await
                     .map_err(|error| self.fault(error))
             }
-            Command::Type(text) => self
-                .link
-                .insert_text(&text)
-                .await
-                .map_err(|error| self.fault(error)),
+            Command::Type(text) => {
+                let result = self.link.insert_text(&text).await;
+                self.expect_picture();
+                result.map_err(|error| self.fault(error))
+            }
             Command::Key(key) => {
                 let result = self.link.press_key(&key).await;
                 self.after_input();
@@ -436,10 +681,9 @@ impl Conn {
             }
             Command::Scroll { dx, dy } => {
                 let (x, y) = entry.pointer();
-                self.link
-                    .scroll(x, y, dx, dy)
-                    .await
-                    .map_err(|error| self.fault(error))
+                let result = self.link.scroll(x, y, dx, dy).await;
+                self.expect_picture();
+                result.map_err(|error| self.fault(error))
             }
             Command::Resize { width, height } => {
                 self.link
@@ -459,8 +703,8 @@ impl Conn {
                 self.set_live(live).await;
                 Ok(())
             }
-            // Taken out of the queue before it gets here.
-            Command::Close => Ok(()),
+            // Taken out of the queue before they get here.
+            Command::Stop | Command::Close => Ok(()),
         }
     }
 
@@ -552,17 +796,16 @@ impl Conn {
             snapshot.url = url.clone();
         });
         let result = self.link.navigate(&url).await;
-        self.read_page().await;
+        let answers = self.read_page().await;
         match result {
-            Ok(()) => {
-                let snapshot = entry.snapshot();
-                let name = if snapshot.title.is_empty() {
-                    snapshot.url
-                } else {
-                    snapshot.title
-                };
-                entry.log(LogKind::Navigation, format!("Loaded {name}"));
+            // The SDK stops waiting after a while whether or not the page is done.
+            Ok(()) if !answers => {
+                entry.log(
+                    LogKind::Navigation,
+                    format!("Opened {url}. It is still busy."),
+                );
             }
+            Ok(()) => self.log_loaded(),
             Err(error) => {
                 let error = self.fault(error);
                 entry.log(LogKind::Error, error.to_string());
@@ -572,6 +815,17 @@ impl Conn {
         self.await_screencast();
         entry.update(|snapshot| snapshot.state = SessionState::Ready);
         Ok(())
+    }
+
+    fn log_loaded(&self) {
+        let snapshot = self.entry.snapshot();
+        let name = if snapshot.title.is_empty() {
+            snapshot.url
+        } else {
+            snapshot.title
+        };
+        self.entry
+            .log(LogKind::Navigation, format!("Loaded {name}"));
     }
 
     /// Go back (-1) or forward (1) in the session's history. The page's own
@@ -601,21 +855,24 @@ impl Conn {
                 .into(),
             ));
         };
-        self.entry
-            .update(|snapshot| snapshot.state = SessionState::Loading);
+        let way = if step < 0 { "back" } else { "forward" };
+        self.entry.log(LogKind::Navigation, format!("Going {way}"));
         let result = self
             .link
             .command("Page.navigateToHistoryEntry", json!({ "entryId": id }))
             .await;
-        self.settle().await;
+        self.settle(result.is_ok()).await;
         result.map(drop).map_err(|error| self.fault(error))
     }
 
     /// Wait for a load that the browser started on its own, then read the page.
-    async fn settle(&self) {
+    async fn settle(&self, started: bool) {
         sleep(Duration::from_millis(100)).await;
         self.loaded().await;
         self.read_page().await;
+        if started {
+            self.log_loaded();
+        }
         self.await_screencast();
         self.entry
             .update(|snapshot| snapshot.state = SessionState::Ready);
@@ -646,24 +903,38 @@ impl Conn {
     /// few ticks to catch where it ends up.
     fn after_input(&self) {
         self.entry.refresh_ticks.fetch_max(6, Ordering::AcqRel);
+        self.expect_picture();
     }
 
-    /// Read the page's address and title into the snapshot.
-    async fn read_page(&self) {
-        let Ok(Ok(value)) = timeout(QUICK, self.link.evaluate(READ_PAGE)).await else {
-            return;
+    /// What just happened should show. If no picture comes by itself, the timer asks
+    /// for one, so the view cannot stay on an old page.
+    fn expect_picture(&self) {
+        let now = (self.born.elapsed().as_millis() as u64).max(1);
+        self.picture_before
+            .store(self.entry.frame_number(), Ordering::Release);
+        self.picture_due.store(now, Ordering::Release);
+    }
+
+    /// Read the page's address and title into the snapshot. False when the page did not
+    /// answer in time.
+    async fn read_page(&self) -> bool {
+        let value = match timeout(QUICK, self.link.evaluate(READ_PAGE)).await {
+            Ok(Ok(value)) => value,
+            Ok(Err(_)) => return true,
+            Err(_) => return false,
         };
         let Some((url, title)) = value
             .as_str()
             .and_then(|text| serde_json::from_str::<(String, String)>(text).ok())
         else {
-            return;
+            return true;
         };
         let url = shown(&url);
         self.entry.update(|snapshot| {
             snapshot.url = url.clone();
             snapshot.title = title.clone();
         });
+        true
     }
 
     async fn set_live(&self, live: bool) {
@@ -692,20 +963,20 @@ impl Conn {
         self.await_screencast();
         // Set before the call, because the first picture can beat the answer.
         entry.set_pictures(Pictures::Screencast);
-        let started = self
-            .link
-            .command(
-                "Page.startScreencast",
-                json!({
-                    "format": "jpeg",
-                    "quality": 70,
-                    "maxWidth": width,
-                    "maxHeight": height,
-                    "everyNthFrame": 1,
-                }),
-            )
-            .await;
-        if started.is_err() && entry.pictures() == Pictures::Screencast {
+        let start = self.link.command(
+            "Page.startScreencast",
+            json!({
+                "format": "jpeg",
+                "quality": 70,
+                "maxWidth": width,
+                "maxHeight": height,
+                "everyNthFrame": 1,
+            }),
+        );
+        // No answer in time is not a refusal: the pictures may still come, and the
+        // timer takes screenshots if they do not.
+        let refused = matches!(timeout(QUICK, start).await, Ok(Err(_)));
+        if refused && entry.pictures() == Pictures::Screencast {
             entry.set_pictures(Pictures::Polling);
         }
     }
@@ -718,22 +989,40 @@ impl Conn {
         }
     }
 
-    /// The timer, the screencast acknowledgements and the screenshot fallback.
-    async fn background(&self, mut acks: mpsc::UnboundedReceiver<i64>) -> Infallible {
-        let entry = &self.entry;
+    /// The timer and the pictures, side by side: a page that is slow to say where it
+    /// is must not hold up its own picture.
+    async fn background(&self, acks: mpsc::UnboundedReceiver<i64>) -> Infallible {
+        tokio::select! {
+            never = self.timer() => never,
+            never = self.keep_pictures(acks) => never,
+        }
+    }
+
+    async fn timer(&self) -> Infallible {
         let mut tick = tokio::time::interval(TICK);
         tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let mut ticks = 0u64;
+        let mut reads = Reads::default();
+        loop {
+            tick.tick().await;
+            ticks += 1;
+            self.on_tick(ticks, &mut reads).await;
+        }
+    }
+
+    /// The screencast's acknowledgements and the screenshots that stand in for it.
+    async fn keep_pictures(&self, mut acks: mpsc::UnboundedReceiver<i64>) -> Infallible {
+        let entry = &self.entry;
+        // Where pictures come from can change while this waits, so it looks again.
+        let mut look = tokio::time::interval(TICK / 2);
+        look.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let gap = SCREENCAST_GAP.min(self.frame_interval);
         let mut next_ack = Instant::now();
         let mut next_poll = Instant::now();
         loop {
             let polling = entry.live() && entry.pictures() == Pictures::Polling;
             tokio::select! {
-                _ = tick.tick() => {
-                    ticks += 1;
-                    self.on_tick(ticks).await;
-                }
+                _ = look.tick() => {}
                 Some(session) = acks.recv() => {
                     // The browser sends the next picture only after this, so the
                     // wait here is what sets the pace.
@@ -752,7 +1041,7 @@ impl Conn {
         }
     }
 
-    async fn on_tick(&self, ticks: u64) {
+    async fn on_tick(&self, ticks: u64, reads: &mut Reads) {
         let entry = &self.entry;
         self.read_meters();
 
@@ -763,10 +1052,18 @@ impl Conn {
             })
             .is_ok();
         let routine = entry.live() && ticks.is_multiple_of(4);
+        let rested = reads
+            .missed
+            .is_none_or(|missed| missed.elapsed() >= READ_AGAIN);
         // During a load the address is the one being loaded, and the page would
         // still report the old one.
-        if (after_input || routine) && entry.state() == SessionState::Ready {
-            self.read_page().await;
+        if (after_input || routine) && rested && entry.state() == SessionState::Ready {
+            let answered = self.read_page().await;
+            // A load that began meanwhile has its own way of showing that it waits.
+            if entry.state() == SessionState::Ready {
+                self.set_busy(!answered);
+                reads.missed = (!answered).then(Instant::now);
+            }
         }
 
         if ticks.is_multiple_of(10) {
@@ -783,6 +1080,43 @@ impl Conn {
             self.stop_pictures().await;
             entry.set_pictures(Pictures::Polling);
         }
+        self.missing_picture(reads).await;
+    }
+
+    /// Ask for one picture when something happened and none came.
+    async fn missing_picture(&self, reads: &mut Reads) {
+        let entry = &self.entry;
+        let due = Duration::from_millis(self.picture_due.load(Ordering::Acquire));
+        if due.is_zero() || self.born.elapsed().saturating_sub(due) < PICTURE_DUE {
+            return;
+        }
+        let before = self.picture_before.load(Ordering::Acquire);
+        let wanted = entry.live()
+            && entry.pictures() == Pictures::Screencast
+            && entry.frame_number() == before;
+        if wanted {
+            if reads
+                .asked
+                .is_some_and(|asked| asked.elapsed() < PICTURE_AGAIN)
+            {
+                return;
+            }
+            reads.asked = Some(Instant::now());
+            if let Ok(Ok(picture)) = timeout(QUICK, self.link.live_picture()).await
+                && entry.live()
+                && entry.frame_number() == before
+                && let Some(bytes) = decode(&picture)
+            {
+                entry.put_frame(bytes, None);
+            }
+        }
+        // Something newer may have called for a picture in the meantime.
+        let _ = self.picture_due.compare_exchange(
+            due.as_millis() as u64,
+            0,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
     }
 
     async fn poll_picture(&self) {

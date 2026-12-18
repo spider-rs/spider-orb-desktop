@@ -65,7 +65,11 @@ pub fn credits(amount: f64) -> String {
 /// The second line of a session's row: where it is in its life, and what it has
 /// used once the service has said.
 pub fn row_detail(session: &SessionSnapshot) -> String {
-    let state = state_word(&session.state);
+    let state = if session.busy && session.state == SessionState::Ready {
+        "Page is busy"
+    } else {
+        state_word(&session.state)
+    };
     match session.credits_used {
         Some(used) if used > 0. => {
             let unit = if used == 1. { "credit" } else { "credits" };
@@ -164,6 +168,7 @@ pub mod tests {
             options: SessionOptions::default(),
             opened_at: SystemTime::UNIX_EPOCH,
             live: false,
+            busy: false,
             frame_seq: 0,
         }
     }
@@ -205,6 +210,8 @@ pub mod tests {
         assert_eq!(row_detail(&session), format!("{ready}, 1 credit"));
         session.credits_used = Some(12.5);
         assert_eq!(row_detail(&session), format!("{ready}, 12.5 credits"));
+        session.busy = true;
+        assert_eq!(row_detail(&session), "Page is busy, 12.5 credits");
         let mut other = fake(2, SessionState::Closed);
         other.credits_used = Some(2.);
         assert_eq!(credits_used(&[session, other]), 14.5);
