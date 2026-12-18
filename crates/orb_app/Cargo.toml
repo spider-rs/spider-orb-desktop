@@ -24,6 +24,10 @@ orb_fixture = { workspace = true, optional = true }
 image = { workspace = true, optional = true }
 rust-embed = { workspace = true, optional = true }
 
+# Puts the icon and the version into the Windows program.
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
+
 [features]
 # Lets the window save pictures of itself for design review. Never on in a release.
 shots = ["gpui/test-support", "gpui_platform/test-support", "dep:orb_fixture", "dep:image", "dep:rust-embed"]

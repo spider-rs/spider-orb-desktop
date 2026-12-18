@@ -11,6 +11,7 @@
 #   APPLE_API_KEY           that key's id
 #   APPLE_API_ISSUER        that key's issuer id
 #   ORB_PROGRAM             a program built elsewhere, to package without building
+#   ORB_ARCH                arm64 or x86_64, when it is not this machine's own
 set -euo pipefail
 
 die() { echo "release: $*" >&2; exit 1; }
@@ -34,7 +35,7 @@ done
 
 VERSION="$(cargo metadata --no-deps --format-version 1 \
   | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"]=="orb_app"))')"
-ARCH="$(uname -m)"
+ARCH="${ORB_ARCH:-$(uname -m)}"
 case "$ARCH" in
   arm64) TARGET="aarch64-apple-darwin" ;;
   x86_64) TARGET="x86_64-apple-darwin" ;;
@@ -51,7 +52,7 @@ if [ "$SIGN" = 1 ]; then
 fi
 
 # ORB_PROGRAM names a program that is already built, for a build made on another
-# machine with the same chip. Without it the program is built here.
+# machine. An Intel program needs Rosetta here for the version check. Without it the program is built here.
 if [ -n "${ORB_PROGRAM:-}" ]; then
   BUILT="$ORB_PROGRAM"
 else
