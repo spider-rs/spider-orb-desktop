@@ -9,6 +9,11 @@ use orb_core::{Browser, Captcha, SessionOptions};
 /// The address a snippet loads when the session has none yet.
 const EXAMPLE: &str = "https://example.com";
 
+// The Rust snippet is written and tested, and the window does not offer it yet:
+// `SpiderBrowser::init` in spider-browser 0.4.0 waits for an answer before anything
+// reads the socket, so the snippet would time out. Add it to `SHOWN` when the crate
+// is fixed.
+#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Language {
     TypeScript,
@@ -18,6 +23,10 @@ pub enum Language {
 }
 
 impl Language {
+    /// The languages the code panel offers.
+    pub const SHOWN: [Language; 3] = [Language::TypeScript, Language::Python, Language::Go];
+
+    #[cfg_attr(not(test), allow(dead_code))]
     pub const ALL: [Language; 4] = [
         Language::TypeScript,
         Language::Python,
@@ -290,7 +299,7 @@ mod tests {
     fn busy() -> SessionOptions {
         SessionOptions {
             url: Some("https://opened.example".into()),
-            browser: Browser::Firefox,
+            browser: Browser::Chrome,
             stealth: 2,
             country: Some("gb".into()),
             captcha: Captcha::Detect,
@@ -316,7 +325,7 @@ mod tests {
     fn the_plain_session_names_no_options() {
         for (language, code) in every(&SessionOptions::default(), "") {
             assert!(code.contains("\"https://example.com\""), "{language:?}");
-            for word in ["stealth", "country", "captcha", "record", "firefox"] {
+            for word in ["stealth", "country", "captcha", "record", "chrome"] {
                 assert!(
                     !code.to_ascii_lowercase().contains(word),
                     "{language:?} names {word}"
@@ -329,24 +338,24 @@ mod tests {
     fn chosen_options_are_written_in_each_language() {
         let code = |language| snippet(language, &busy(), "https://now.example/a");
         let ts = code(Language::TypeScript);
-        assert!(ts.contains("\n  browser: \"firefox\",\n"));
+        assert!(ts.contains("\n  browser: \"chrome\",\n"));
         assert!(ts.contains("\n  stealth: 2,\n"));
         assert!(ts.contains("\n  country: \"GB\",\n"));
         assert!(ts.contains("\n  captcha: \"detect\",\n"));
         assert!(ts.contains("\n  record: true,\n"));
         assert!(ts.contains("goto(\"https://now.example/a\")"));
         let py = code(Language::Python);
-        assert!(py.contains("        browser=\"firefox\",\n"));
+        assert!(py.contains("        browser=\"chrome\",\n"));
         assert!(py.contains("        stealth=2,\n"));
         assert!(py.contains("        country=\"GB\",\n"));
         assert!(py.contains("        record=True,\n"));
         let rs = code(Language::Rust);
-        assert!(rs.contains("        browser: Some(\"firefox\".into()),\n"));
+        assert!(rs.contains("        browser: Some(\"chrome\".into()),\n"));
         assert!(rs.contains("        stealth: Some(2),\n"));
         assert!(rs.contains("        captcha: Some(\"detect\".into()),\n"));
         assert!(rs.contains("        record: Some(true),\n"));
         let go = code(Language::Go);
-        assert!(go.contains("\t\tBrowser: \"firefox\",\n"));
+        assert!(go.contains("\t\tBrowser: \"chrome\",\n"));
         assert!(go.contains("\t\tStealth: 2,\n"));
         assert!(go.contains("\t\tCountry: \"GB\",\n"));
         assert!(go.contains("\t\tCaptcha: \"detect\",\n"));

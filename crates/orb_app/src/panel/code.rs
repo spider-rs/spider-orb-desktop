@@ -26,7 +26,7 @@ impl Workspace {
         let defaults = SessionOptions::default();
         let (options, address) = current.map_or((&defaults, ""), |s| (&s.options, s.url.as_str()));
         let code: SharedString = snippet::snippet(self.language, options, address).into();
-        let selected = Language::ALL
+        let selected = Language::SHOWN
             .iter()
             .position(|language| *language == self.language)
             .unwrap_or(0);
@@ -41,12 +41,12 @@ impl Workspace {
                     .small()
                     .selected_index(selected)
                     .on_click(cx.listener(|this, index: &usize, _, cx| {
-                        if let Some(language) = Language::ALL.get(*index) {
+                        if let Some(language) = Language::SHOWN.get(*index) {
                             this.language = *language;
                             cx.notify();
                         }
                     }))
-                    .children(Language::ALL.map(Language::label)),
+                    .children(Language::SHOWN.map(Language::label)),
             )
             .child(
                 v_flex()

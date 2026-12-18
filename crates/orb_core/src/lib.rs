@@ -15,6 +15,7 @@ mod events;
 pub mod key;
 mod link;
 pub mod links;
+pub mod server;
 mod sessions;
 
 use std::fmt;
@@ -81,28 +82,14 @@ pub enum Browser {
     #[default]
     Auto,
     Chrome,
-    Firefox,
-    Servo,
-    Lightpanda,
 }
 
 impl Browser {
-    pub const ALL: [Browser; 5] = [
-        Browser::Auto,
-        Browser::Chrome,
-        Browser::Firefox,
-        Browser::Servo,
-        Browser::Lightpanda,
-    ];
-
     /// The name the service knows this browser by.
     pub fn as_str(self) -> &'static str {
         match self {
             Browser::Auto => "auto",
             Browser::Chrome => "chrome",
-            Browser::Firefox => "firefox",
-            Browser::Servo => "servo",
-            Browser::Lightpanda => "lightpanda",
         }
     }
 }
@@ -269,6 +256,7 @@ pub enum Command {
         x: f64,
         y: f64,
     },
+    /// The second click of a double click. The first is sent as a `Click`.
     DoubleClick {
         x: f64,
         y: f64,

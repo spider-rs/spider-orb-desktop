@@ -13,7 +13,9 @@ no file and no log. If you set `SPIDER_API_KEY`, the app uses that for the run a
 stores nothing.
 
 The app sends the key to `browser.spider.cloud` when it opens a session. It sends it
-nowhere else.
+nowhere else. For tests, `SPIDER_ORB_SERVER` can point the app at a stand-in service,
+and the app accepts that address only when it is on this computer. It never sends the
+key from your keychain there, only a key from `SPIDER_API_KEY`.
 
 ## The local API
 
@@ -27,9 +29,12 @@ The local API is off until you switch it on. When it is on:
   CORS headers, so a web page in your browser cannot call it.
 
 Any program on your computer that has the token can open sessions on your key, and
-sessions cost credits. Switch the API off when you are not using it.
+sessions cost credits. It can also list, steer and close the sessions you opened in
+the window, and read their addresses and titles. Switch the API off when you are not
+using it.
 
 ## What the app does not do
 
-It collects no analytics, and it does not update itself. It makes one kind of network
-connection, the browser session you open.
+The app collects no analytics, and it does not update itself. It makes one kind of
+network connection, the browser session you open. The sign-up link it opens in your
+browser carries a source tag, so Spider can tell the visit came from this app.

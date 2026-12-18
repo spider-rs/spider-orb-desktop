@@ -57,6 +57,7 @@ if [ -n "${ORB_PROGRAM:-}" ]; then
 else
   # Without this the program holds the build machine's home folder in every panic
   # message, and with it the user's name.
+  case "$HOME" in *" "*) die "the home folder's path has a space, which RUSTFLAGS cannot carry" ;; esac
   RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$HOME=/build" \
     MACOSX_DEPLOYMENT_TARGET="$MIN_MACOS" cargo build --release -p orb_app --target "$TARGET"
   # Cargo may put the program in a shared target directory, so ask it where.
@@ -66,7 +67,9 @@ else
 fi
 [ -x "$BUILT" ] || die "there is no program at $BUILT"
 [ "$("$BUILT" --version)" = "$APP_NAME $VERSION" ] || die "$BUILT is not version $VERSION"
-if strings "$BUILT" | grep -q '/Users/\|/home/'; then
+# grep counts to the end of its input on purpose. With -q it would stop at the first
+# match, strings would die on the closed pipe, and pipefail would hide the match.
+if [ "$(strings "$BUILT" | grep -c '/Users/\|/home/')" != 0 ]; then
   die "$BUILT holds a home folder path; build it with --remap-path-prefix as this script does"
 fi
 

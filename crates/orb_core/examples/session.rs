@@ -7,18 +7,18 @@
 
 use std::time::{Duration, Instant};
 
-use orb_core::{Command, Config, Reply, Request, SessionOptions, Sessions, Update, key};
+use orb_core::{Command, Config, Reply, Request, SessionOptions, Sessions, Update, key, server};
 
 fn main() {
     let url = std::env::args()
         .nth(1)
         .unwrap_or_else(|| "https://example.com".to_owned());
-    let Some((api_key, _)) = key::load() else {
+    let Some((api_key, source)) = key::load() else {
         eprintln!("Set {} or save a key in the app first.", key::ENV);
         std::process::exit(2);
     };
     let mut config = Config::new(api_key);
-    config.server_url = std::env::var("SPIDER_ORB_SERVER").ok();
+    config.server_url = server::from_env(Some(source));
     let sessions = Sessions::new(config).expect("the runtime starts");
     let mut updates = sessions.subscribe();
 

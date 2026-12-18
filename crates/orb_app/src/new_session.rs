@@ -9,21 +9,11 @@ use gpui_component::link::Link;
 use gpui_component::select::{Select, SelectState};
 use gpui_component::switch::Switch;
 use gpui_component::{ActiveTheme as _, IndexPath, Sizable as _, h_flex, v_flex};
-use orb_core::{Browser, Captcha, SessionOptions, links};
+use orb_core::{Captcha, SessionOptions, links};
 
 use crate::address;
 
 type Choice = Entity<SelectState<Vec<SharedString>>>;
-
-fn browser_label(browser: Browser) -> &'static str {
-    match browser {
-        Browser::Auto => "Automatic",
-        Browser::Chrome => "Chrome",
-        Browser::Firefox => "Firefox",
-        Browser::Servo => "Servo",
-        Browser::Lightpanda => "Lightpanda",
-    }
-}
 
 fn captcha_label(captcha: Captcha) -> &'static str {
     match captcha {
@@ -37,7 +27,6 @@ fn captcha_label(captcha: Captcha) -> &'static str {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Filled {
     pub url: String,
-    pub browser: usize,
     pub stealth: usize,
     pub country: String,
     pub captcha: usize,
@@ -46,7 +35,7 @@ pub struct Filled {
 
 impl Filled {
     /// The options to open a session with. A field that makes no sense falls back to
-    /// the default: no first page, the service's choice of browser, no country.
+    /// the default: no first page, no country.
     pub fn options(&self) -> SessionOptions {
         let country: String = self
             .country
@@ -56,7 +45,6 @@ impl Filled {
             .collect();
         SessionOptions {
             url: address::tidy(&self.url),
-            browser: Browser::ALL.get(self.browser).copied().unwrap_or_default(),
             stealth: self.stealth.min(3) as u8,
             country: (country.len() == 2).then_some(country),
             captcha: Captcha::ALL.get(self.captcha).copied().unwrap_or_default(),
@@ -74,7 +62,6 @@ pub enum FormEvent {
 pub struct NewSessionForm {
     url: Entity<InputState>,
     country: Entity<InputState>,
-    browser: Choice,
     captcha: Choice,
     record: bool,
     _subscriptions: Vec<Subscription>,
@@ -89,10 +76,6 @@ impl NewSessionForm {
         let choice = |labels: Vec<SharedString>, at: usize, window: &mut Window, cx: &mut App| {
             cx.new(|cx| SelectState::new(labels, Some(IndexPath::new(at)), window, cx))
         };
-        let browsers = Browser::ALL
-            .iter()
-            .map(|b| browser_label(*b).into())
-            .collect();
         let captchas = Captcha::ALL
             .iter()
             .map(|c| captcha_label(*c).into())
@@ -116,7 +99,6 @@ impl NewSessionForm {
             cx.subscribe_in(&country, window, submit),
         ];
         Self {
-            browser: choice(browsers, 0, window, cx),
             captcha: choice(captchas, captcha_at, window, cx),
             url,
             country,
@@ -145,7 +127,6 @@ impl NewSessionForm {
         };
         Filled {
             url: self.url.read(cx).value().to_string(),
-            browser: at(&self.browser),
             // The service sets the level a page needs. The window does not offer it.
             stealth: 0,
             country: self.country.read(cx).value().to_string(),
@@ -169,13 +150,6 @@ impl Render for NewSessionForm {
             .child(
                 field("First page", "Leave empty to start on a blank page.")
                     .child(Input::new(&self.url).small().aria_label("First page")),
-            )
-            .child(
-                field("Browser", "").child(
-                    Select::new(&self.browser)
-                        .small()
-                        .accessibility_label("Browser"),
-                ),
             )
             .child(
                 field("Country", "A two-letter code, such as US or DE.")
@@ -230,7 +204,6 @@ mod tests {
     fn the_fields_become_options() {
         let filled = Filled {
             url: " example.com/shop ".into(),
-            browser: 2,
             stealth: 3,
             country: " de ".into(),
             captcha: 0,
@@ -240,7 +213,6 @@ mod tests {
             filled.options(),
             SessionOptions {
                 url: Some("https://example.com/shop".into()),
-                browser: Browser::Firefox,
                 stealth: 3,
                 country: Some("DE".into()),
                 captcha: Captcha::Off,
@@ -254,7 +226,6 @@ mod tests {
     fn a_field_that_makes_no_sense_falls_back() {
         let filled = Filled {
             url: "not an address".into(),
-            browser: 99,
             stealth: 99,
             country: "Germany".into(),
             captcha: 99,
@@ -262,7 +233,6 @@ mod tests {
         };
         let options = filled.options();
         assert_eq!(options.url, None);
-        assert_eq!(options.browser, Browser::Auto);
         assert_eq!(options.stealth, 3);
         assert_eq!(options.country, None);
         assert_eq!(options.captcha, Captcha::Solve);
@@ -270,7 +240,6 @@ mod tests {
 
     #[test]
     fn every_choice_has_a_name() {
-        assert_eq!(browser_label(Browser::Auto), "Automatic");
         for captcha in Captcha::ALL {
             assert!(!captcha_label(captcha).is_empty());
         }

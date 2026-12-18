@@ -222,11 +222,7 @@ impl Conn {
             OrbError::Other("The connection could not be set up. Open the session again.".into())
         })?;
         let (out, mut outgoing) = mpsc::unbounded_channel::<String>();
-        let link = Arc::new(Link::new(
-            &transport.browser(),
-            out.clone(),
-            COMMAND_TIMEOUT_MS,
-        ));
+        let link = Arc::new(Link::new(out.clone(), COMMAND_TIMEOUT_MS));
 
         let relay = {
             let transport = Arc::clone(&transport);
@@ -271,7 +267,7 @@ impl Conn {
         let (width, height) = options.viewport;
         if let Err(error) = conn.link.set_viewport(width, height).await {
             entry.log(
-                LogKind::Error,
+                LogKind::Info,
                 format!("Could not set the page size: {}", conn.fault(error)),
             );
         }
@@ -293,21 +289,16 @@ impl Conn {
             return asked.as_str().to_string();
         }
         let product = timeout(QUICK, self.link.product()).await.ok().flatten();
-        let product = product.unwrap_or_default().to_ascii_lowercase();
-        ["chrome", "firefox", "servo", "lightpanda"]
-            .into_iter()
-            .find(|name| product.contains(name))
-            .unwrap_or("auto")
-            .to_string()
+        match product {
+            Some(name) if name.to_ascii_lowercase().contains("chrome") => "chrome".to_string(),
+            _ => asked.as_str().to_string(),
+        }
     }
 
     /// Hear what the page does on its own. Returns the screencast pictures that
     /// are waiting to be acknowledged.
     fn listen(&self) -> mpsc::UnboundedReceiver<i64> {
         let (acks, waiting) = mpsc::unbounded_channel();
-        if !self.link.is_cdp() {
-            return waiting;
-        }
 
         let entry = Arc::clone(&self.entry);
         self.link.on(
@@ -414,7 +405,7 @@ impl Conn {
             }
             Command::DoubleClick { x, y } => {
                 entry.set_pointer(x, y);
-                let result = self.link.double_click(x, y).await;
+                let result = self.link.second_click(x, y).await;
                 self.after_input();
                 result.map_err(|error| self.fault(error))
             }
@@ -508,6 +499,7 @@ impl Conn {
         let Some(url) = with_scheme(address) else {
             let error = OrbError::Navigation("there is no address to load".into());
             entry.log(LogKind::Error, error.to_string());
+            entry.load_failure.store(Some(Arc::new(error)));
             entry.update(|snapshot| {
                 if snapshot.state == SessionState::Loading {
                     snapshot.state = SessionState::Ready;
@@ -515,6 +507,7 @@ impl Conn {
             });
             return Ok(());
         };
+        entry.load_failure.store(None);
         entry.log(LogKind::Navigation, format!("Loading {url}"));
         entry.update(|snapshot| {
             snapshot.state = SessionState::Loading;
@@ -532,7 +525,11 @@ impl Conn {
                 };
                 entry.log(LogKind::Navigation, format!("Loaded {name}"));
             }
-            Err(error) => entry.log(LogKind::Error, self.fault(error).to_string()),
+            Err(error) => {
+                let error = self.fault(error);
+                entry.log(LogKind::Error, error.to_string());
+                entry.load_failure.store(Some(Arc::new(error)));
+            }
         }
         entry.update(|snapshot| snapshot.state = SessionState::Ready);
         Ok(())
@@ -606,7 +603,7 @@ impl Conn {
         // A recorded session already has a screencast running for the recording.
         // Starting and stopping another could cut the recording short, so those
         // sessions take screenshots until the recording's own pictures arrive.
-        if !self.link.is_cdp() || self.record {
+        if self.record {
             entry.set_pictures(Pictures::Polling);
             return;
         }

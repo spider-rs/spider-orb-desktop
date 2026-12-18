@@ -218,6 +218,14 @@ fn a_page_that_does_not_load_writes_an_error_and_stays_open() {
     until("the session to be ready again", || {
         sessions.get(id).unwrap().state == SessionState::Ready
     });
+    assert!(matches!(
+        sessions.load_failure(id),
+        Some(OrbError::Navigation(_))
+    ));
+    // The next page that loads clears it.
+    sessions.send(id, Command::Navigate("example.com".into()));
+    block_on(sessions.request(id, Request::Html)).unwrap();
+    assert_eq!(sessions.load_failure(id), None);
 }
 
 #[test]
@@ -368,12 +376,20 @@ fn input_reaches_the_page_with_the_right_numbers() {
         (json!(10.5), json!(20.25))
     );
 
+    // A double click is a click and then its second half, and the page must see two
+    // presses, not three.
     fixture.clear_calls();
+    sessions.send(id, Command::Click { x: 300.0, y: 400.0 });
     sessions.send(id, Command::DoubleClick { x: 300.0, y: 400.0 });
     settle();
+    for kind in ["mousePressed", "mouseReleased"] {
+        let counts: Vec<_> = mouse(kind)
+            .iter()
+            .map(|call| call["clickCount"].clone())
+            .collect();
+        assert_eq!(counts, [json!(1), json!(2)], "{kind}");
+    }
     let pressed = mouse("mousePressed");
-    assert_eq!(pressed.len(), 2);
-    assert_eq!(pressed[1]["clickCount"], 2);
     assert_eq!(
         (pressed[1]["x"].clone(), pressed[1]["y"].clone()),
         (json!(300.0), json!(400.0))
@@ -631,6 +647,45 @@ fn close_ends_the_session_and_remove_forgets_it() {
         }
     }
     assert_eq!(seen, vec![Update::Ended(id), Update::Removed(id)]);
+}
+
+#[test]
+fn close_does_not_wait_for_the_connection_or_the_page() {
+    let fixture = Fixture::start();
+    fixture.stall(true);
+    let sessions = sessions(&fixture);
+    let closes_at_once = |id| {
+        let asked = Instant::now();
+        sessions.send(id, Command::Close);
+        until("the session to close", || {
+            sessions.get(id).unwrap().state == SessionState::Closed
+        });
+        assert!(asked.elapsed() < Duration::from_secs(2));
+        until("the socket to close", || fixture.open_sockets() == 0);
+    };
+
+    // Still connecting: the page that was asked for is never loaded.
+    let id = sessions
+        .open(SessionOptions {
+            url: Some("https://example.com".into()),
+            ..SessionOptions::default()
+        })
+        .unwrap();
+    until("the socket", || fixture.open_sockets() == 1);
+    assert_eq!(sessions.get(id).unwrap().state, SessionState::Connecting);
+    closes_at_once(id);
+    assert!(fixture.calls_to("Page.navigate").is_empty());
+
+    // In the middle of a load.
+    fixture.stall(false);
+    let id = sessions.open(SessionOptions::default()).unwrap();
+    block_on(sessions.ready(id)).unwrap();
+    fixture.stall(true);
+    sessions.send(id, Command::Navigate("https://example.com".into()));
+    until("the load to start", || {
+        sessions.get(id).unwrap().state == SessionState::Loading
+    });
+    closes_at_once(id);
 }
 
 #[test]

@@ -30,11 +30,12 @@ pub fn load() -> Option<(String, Source)> {
 pub fn clean(pasted: &str) -> Option<String> {
     let mut key = pasted.trim();
     // Keys are often copied out of a header or a quoted example.
-    if key.len() >= 2 {
-        for quote in ['"', '\'', '`'] {
-            if key.starts_with(quote) && key.ends_with(quote) {
-                key = key[1..key.len() - 1].trim();
-            }
+    for quote in ['"', '\'', '`'] {
+        if let Some(inner) = key
+            .strip_prefix(quote)
+            .and_then(|rest| rest.strip_suffix(quote))
+        {
+            key = inner.trim();
         }
     }
     if let Some(prefix) = key.get(..7)
@@ -182,6 +183,12 @@ mod tests {
         assert_eq!(clean("   "), None);
         assert_eq!(clean("Bearer "), None);
         assert_eq!(clean("my key is sk-abc"), None);
+        // Quotes with nothing between them, nested and alone.
+        for broken in ["\"'\"", "\"`\"", "'`'", "\"\"", "''"] {
+            clean(broken);
+        }
+        assert_eq!(clean("\"\""), None);
+        assert_eq!(clean("\"'abc'\"").as_deref(), Some("abc"));
     }
 
     #[test]
