@@ -286,6 +286,9 @@ fn sessions_can_be_opened_read_moved_and_closed() {
     assert_eq!(one.status, 200);
     assert_eq!(one.json()["id"], id);
     assert_eq!(one.header("content-type"), Some("application/json"));
+    // A time is one number, and a session opened by a program takes no pictures.
+    assert!(one.json()["opened_at"].as_u64().unwrap() > 1_700_000_000);
+    assert_eq!(one.json()["live"], false);
 
     let moved = rig.post(
         &format!("/v1/sessions/{id}/navigate"),

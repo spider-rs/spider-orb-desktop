@@ -56,9 +56,7 @@ fn main() {
         // Watch pictures arrive for a few seconds.
         let mut frames = 0;
         let until = Instant::now() + Duration::from_secs(4);
-        while let Ok(Some(update)) =
-            tokio::time::timeout_at(until.into(), updates.next()).await
-        {
+        while let Ok(Some(update)) = tokio::time::timeout_at(until.into(), updates.next()).await {
             if update == Update::Frame(id) {
                 frames += 1;
             }

@@ -309,11 +309,16 @@ fn session_id(text: &str) -> Result<SessionId, Failure> {
 
 /// Open a session. Options that are turned away before anything is sent are the
 /// caller's mistake, so they are a 400 and not trouble with Spider.
+///
+/// A session opened here starts with live pictures off: a program that calls the API
+/// is not looking at them. The window turns them on for the session it shows.
 fn open(sessions: &Sessions, options: SessionOptions) -> Result<SessionId, Failure> {
-    sessions.open(options).map_err(|error| match error {
+    let id = sessions.open(options).map_err(|error| match error {
         OrbError::Other(text) => Failure(StatusCode::BAD_REQUEST, text),
         other => other.into(),
-    })
+    })?;
+    sessions.send(id, Command::SetLive(false));
+    Ok(id)
 }
 
 /// Bound a call. The futures from `Sessions` have no time limit of their own.

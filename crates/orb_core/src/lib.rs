@@ -203,6 +203,8 @@ pub struct SessionSnapshot {
     /// Credits left on the account, as last reported.
     pub credits_left: Option<f64>,
     pub options: SessionOptions,
+    /// Written out as seconds since 1970.
+    #[serde(serialize_with = "unix_seconds")]
     pub opened_at: SystemTime,
     /// Whether live pictures are being taken.
     pub live: bool,
@@ -227,6 +229,7 @@ pub enum LogKind {
 /// One line in a session's log.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct LogEntry {
+    #[serde(serialize_with = "unix_seconds")]
     pub at: SystemTime,
     pub kind: LogKind,
     pub text: String,
@@ -350,4 +353,12 @@ pub enum OrbError {
     TooMany(usize),
     #[error("{0}")]
     Other(String),
+}
+
+fn unix_seconds<S: serde::Serializer>(time: &SystemTime, to: S) -> Result<S::Ok, S::Error> {
+    let seconds = time
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|since| since.as_secs())
+        .unwrap_or(0);
+    to.serialize_u64(seconds)
 }
