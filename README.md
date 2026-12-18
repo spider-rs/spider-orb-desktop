@@ -26,8 +26,9 @@ Sessions use credits from your Spider account. See [pricing](https://spider.clou
   typing and scrolling go to the remote browser.
 - **Run several sessions.** Each one has its own browser, and you choose the browser,
   the stealth level, the country and how CAPTCHAs are handled.
-- **Read the page.** Get the rendered HTML, a screenshot, or structured data that
-  Spider reads off the page without selectors from you.
+- **Read the page.** Get the rendered HTML or a screenshot. With an AI Studio plan on
+  your Spider account, the app can also ask Spider to read structured data off the
+  page without selectors from you.
 - **See what happened.** The activity panel lists each load, CAPTCHA, browser switch
   and the credits used.
 - **Copy the code.** The code panel writes the current session as TypeScript, Python,

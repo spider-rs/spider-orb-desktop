@@ -488,7 +488,16 @@ impl Conn {
                 .command("Spider.scrape", json!({ "aiFallback": true }))
                 .await
                 .map(Reply::Scrape)
-                .map_err(|error| self.fault(error)),
+                .map_err(|error| match self.fault(error) {
+                    // The service's own text for this talks about SDK options the
+                    // person never set. Say what they can do about it.
+                    OrbError::Other(text) if text.contains("AI Studio") => OrbError::Other(
+                        "Reading data off a page without selectors needs an AI Studio plan \
+                         on your Spider account."
+                            .into(),
+                    ),
+                    other => other,
+                }),
         }
     }
 
