@@ -401,6 +401,35 @@ pub async fn run(app: WeakEntity<OrbApp>, plan: Plan, cx: &mut AsyncWindowContex
     .await;
     shoot(&plan, "ready", cx).await;
 
+    // The title bar when a new version is ready, then when it has to be downloaded.
+    let version = orb_update::Version([0, 3, 0]);
+    for (status, state) in [
+        (
+            orb_update::Status::Ready {
+                version,
+                notes: String::new(),
+            },
+            "update-ready",
+        ),
+        (
+            orb_update::Status::Manual {
+                version,
+                why: "Move Spider Orb to Applications to update it.",
+            },
+            "update-manual",
+        ),
+    ] {
+        let _ = app.update(cx, |app, cx| {
+            app.update_preview = Some(status);
+            cx.notify();
+        });
+        shoot(&plan, state, cx).await;
+    }
+    let _ = app.update(cx, |app, cx| {
+        app.update_preview = None;
+        cx.notify();
+    });
+
     // The sheet of choices.
     act(&workspace, cx, |workspace, window, cx| {
         workspace.show_form(window, cx);

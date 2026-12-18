@@ -37,6 +37,9 @@ pub struct OrbApp {
     updater: Option<orb_update::Updater>,
     /// The person asked for a check, so each step of it is shown.
     asked_for_update: bool,
+    /// A status to draw in the title bar in place of the updater's, for pictures.
+    #[cfg(feature = "shots")]
+    pub update_preview: Option<orb_update::Status>,
     _update_changes: Option<gpui::Task<()>>,
 }
 
@@ -68,6 +71,8 @@ impl OrbApp {
             updater: update::updater(cx),
             asked_for_update: false,
             _update_changes: None,
+            #[cfg(feature = "shots")]
+            update_preview: None,
         };
         if let Some(updater) = this.updater.clone() {
             let mut changes = updater.changes();
@@ -224,6 +229,10 @@ impl OrbApp {
 
     /// The title bar's line about a new version, when there is something to say.
     fn update_line(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        #[cfg(feature = "shots")]
+        if let Some(status) = &self.update_preview {
+            return Some(update::title_line(status, |_, _| {}, cx));
+        }
         let updater = self.updater.clone()?;
         let status = updater.status();
         if !update::worth_showing(&status, self.asked_for_update) {
