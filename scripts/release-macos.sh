@@ -10,6 +10,7 @@
 #   APPLE_API_KEY_PATH      the App Store Connect key file (.p8), for notarizing
 #   APPLE_API_KEY           that key's id
 #   APPLE_API_ISSUER        that key's issuer id
+#   ORB_PROGRAM             a program built elsewhere, to package without building
 set -euo pipefail
 
 die() { echo "release: $*" >&2; exit 1; }
@@ -49,12 +50,19 @@ if [ "$SIGN" = 1 ]; then
   done
 fi
 
-MACOSX_DEPLOYMENT_TARGET="$MIN_MACOS" cargo build --release -p orb_app --target "$TARGET"
-# Cargo may put the program in a shared target directory, so ask it where.
-TARGET_DIR="$(cargo metadata --no-deps --format-version 1 \
-  | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')"
-BUILT="$TARGET_DIR/$TARGET/release/$BIN"
-[ -x "$BUILT" ] || die "the build left no program at $BUILT"
+# ORB_PROGRAM names a program that is already built, for a build made on another
+# machine with the same chip. Without it the program is built here.
+if [ -n "${ORB_PROGRAM:-}" ]; then
+  BUILT="$ORB_PROGRAM"
+else
+  MACOSX_DEPLOYMENT_TARGET="$MIN_MACOS" cargo build --release -p orb_app --target "$TARGET"
+  # Cargo may put the program in a shared target directory, so ask it where.
+  TARGET_DIR="$(cargo metadata --no-deps --format-version 1 \
+    | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')"
+  BUILT="$TARGET_DIR/$TARGET/release/$BIN"
+fi
+[ -x "$BUILT" ] || die "there is no program at $BUILT"
+[ "$("$BUILT" --version)" = "$APP_NAME $VERSION" ] || die "$BUILT is not version $VERSION"
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/spider-orb-release.XXXXXX")"
 trap 'rm -r "$WORK"' EXIT
