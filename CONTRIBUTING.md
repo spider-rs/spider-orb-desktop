@@ -29,8 +29,7 @@ something a session can do, add it there first, with a test against `orb_fixture
 
 ```bash
 cargo fmt --all
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+scripts/check.sh
 ```
 
 Tests never call the real service. Do not add one that needs a key.

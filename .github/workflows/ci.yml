@@ -13,8 +13,10 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # The crates with no window build anywhere, so they are checked on every push.
+  # While the repo is private, scripts/check.sh on our own machines is the gate, and
+  # the jobs here are skipped. The crates with no window build anywhere.
   core:
+    if: ${{ !github.event.repository.private }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -35,8 +37,7 @@ jobs:
       - run: cargo test -p orb_core -p orb_api -p orb_fixture
       - uses: EmbarkStudios/cargo-deny-action@v2
 
-  # The window needs a Mac. Mac minutes cost ten times as much on a private repo, so
-  # this job runs once the repo is public.
+  # The window needs a Mac.
   app:
     if: ${{ !github.event.repository.private }}
     runs-on: macos-latest
