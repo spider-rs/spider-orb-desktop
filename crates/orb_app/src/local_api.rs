@@ -49,7 +49,12 @@ pub fn start(sessions: Sessions, port: u16) -> Result<Running, String> {
             format!("Could not start the local API: {error}")
         }
     })?;
-    if SHARED && let Err(error) = key::share_window(server.port(), server.token()) {
+    let window = key::Window {
+        port: server.port(),
+        token: server.token().to_owned(),
+        proof: server.proof().to_owned(),
+    };
+    if SHARED && let Err(error) = key::share_window(&window) {
         // The API works all the same. An agent then runs its sessions on its own.
         eprintln!("Could not tell agents about this window: {error}");
     }

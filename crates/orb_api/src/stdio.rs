@@ -4,7 +4,7 @@
 //! When the app's window is open with its local API on, the calls go there, so the
 //! person can watch. Otherwise the sessions run here, with no window.
 
-use std::collections::HashSet;
+use std::future::Future;
 use std::io::{BufRead, Write};
 use std::net::Ipv4Addr;
 use std::thread;
@@ -14,14 +14,15 @@ use axum::body::Body;
 use hyper::Request;
 use hyper::header::{AUTHORIZATION, CONTENT_TYPE, HOST};
 use hyper_util::rt::TokioIo;
-use orb_core::Sessions;
+use orb_core::key::Window;
+use orb_core::{SessionState, Sessions};
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
-use crate::mcp;
+use crate::{PROOF, mcp};
 
 /// How long the window has to answer that it is there.
 const PROBE: Duration = Duration::from_secs(2);
@@ -30,13 +31,6 @@ const FORWARD: Duration = Duration::from_secs(130);
 /// The most one answer from the window may hold. A picture of a page is the largest.
 const MOST: usize = 64 << 20;
 
-/// The window's local API.
-#[derive(Clone)]
-pub struct Window {
-    pub port: u16,
-    pub token: String,
-}
-
 /// Where a call runs.
 #[derive(Clone)]
 enum Host {
@@ -44,12 +38,13 @@ enum Host {
     Window(Window),
 }
 
-/// A finished call: the answer, and the sessions it opened or closed in the window.
+/// A finished call: its answer, and what became of sessions in a window.
 struct Done {
     answer: Option<Value>,
-    opened: Option<u64>,
-    closed: Option<u64>,
-    window: Option<Window>,
+    /// Whether it ran in this process.
+    here: bool,
+    opened: Option<(Window, u64)>,
+    closed: Option<(Window, u64)>,
 }
 
 /// Serve until stdin ends. `here` starts sessions in this process and is called only
@@ -72,21 +67,70 @@ pub fn run(
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
-        .block_on(serve(incoming, here, window, say))
+        .block_on(serve(incoming, here, window, say, told_to_stop()))
+}
+
+/// Resolves when the system asks this program to end. An agent that quits may do that
+/// and not wait for stdin to be read to its end.
+async fn told_to_stop() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let signals = (
+            signal(SignalKind::terminate()),
+            signal(SignalKind::interrupt()),
+            signal(SignalKind::hangup()),
+        );
+        if let (Ok(mut end), Ok(mut interrupt), Ok(mut hangup)) = signals {
+            tokio::select! {
+                _ = end.recv() => {}
+                _ = interrupt.recv() => {}
+                _ = hangup.recv() => {}
+            }
+            return;
+        }
+    }
+    #[cfg(not(unix))]
+    if tokio::signal::ctrl_c().await.is_ok() {
+        return;
+    }
+    std::future::pending().await
 }
 
 async fn serve(
+    lines: mpsc::UnboundedReceiver<String>,
+    here: impl Fn() -> Result<Sessions, String>,
+    window: impl Fn() -> Option<Window>,
+    out: impl FnMut(&Value) -> std::io::Result<()>,
+    stop: impl Future<Output = ()>,
+) -> std::io::Result<()> {
+    // Sessions this agent opened in a window and has not closed. A window numbers its
+    // sessions from 1 again when it restarts, so each goes with its own window.
+    let mut left_open = Vec::new();
+    let result = tokio::select! {
+        result = converse(lines, here, window, out, &mut left_open) => result,
+        _ = stop => Ok(()),
+    };
+    // The agent has gone, and an open session goes on using credits.
+    for (window, id) in left_open {
+        let _ = timeout(PROBE, post(&window, &close_call(id))).await;
+    }
+    result
+}
+
+/// Answer the agent until it hangs up and every call it made is done.
+async fn converse(
     mut lines: mpsc::UnboundedReceiver<String>,
     here: impl Fn() -> Result<Sessions, String>,
     window: impl Fn() -> Option<Window>,
     mut out: impl FnMut(&Value) -> std::io::Result<()>,
+    left_open: &mut Vec<(Window, u64)>,
 ) -> std::io::Result<()> {
     let mut own: Option<Sessions> = None;
     let mut known: Option<Window> = None;
-    // Sessions this agent opened in the window and has not closed.
-    let mut left_open = HashSet::new();
-    let mut last_window = None;
     let mut running = JoinSet::new();
+    // How many of those run in this process.
+    let mut running_here = 0usize;
     let mut more = true;
     while more || !running.is_empty() {
         tokio::select! {
@@ -109,19 +153,26 @@ async fn serve(
                     continue;
                 }
                 // An agent with sessions here stays here, or it would lose them.
-                let settled = own.as_ref().filter(|own| !own.list().is_empty()).cloned();
+                let settled = own
+                    .as_ref()
+                    .filter(|own| running_here > 0 || any_open(own))
+                    .cloned();
+                let opens = message["params"]["name"] == "open_session";
                 let host = match settled {
                     Some(own) => Ok(Host::Here(own)),
                     None => match reach(&mut known, &window).await {
                         Some(window) => Ok(Host::Window(window)),
                         None => match &own {
-                            Some(own) => Ok(Host::Here(own.clone())),
-                            None => here().map(|new| Host::Here(own.insert(new).clone())),
+                            Some(own) if !opens => Ok(Host::Here(own.clone())),
+                            // With nothing open here, start over, so that a key saved
+                            // since the last time is the one used.
+                            _ => here().map(|new| Host::Here(own.insert(new).clone())),
                         },
                     },
                 };
                 match host {
                     Ok(host) => {
+                        running_here += usize::from(matches!(host, Host::Here(_)));
                         running.spawn(run_one(host, message));
                     }
                     Err(why) => {
@@ -132,26 +183,28 @@ async fn serve(
             }
             Some(done) = running.join_next(), if !running.is_empty() => {
                 let Ok(done) = done else { continue };
-                if let Some(id) = done.opened {
-                    left_open.insert(id);
+                running_here -= usize::from(done.here);
+                left_open.extend(done.opened);
+                if let Some(closed) = done.closed {
+                    left_open.retain(|session| *session != closed);
                 }
-                if let Some(id) = done.closed {
-                    left_open.remove(&id);
-                }
-                last_window = done.window.or(last_window);
                 if let Some(answer) = done.answer {
                     out(&answer)?;
                 }
             }
         }
     }
-    // The agent has gone, and an open session goes on using credits.
-    if let Some(window) = last_window {
-        for id in left_open {
-            let _ = post(&window, &close_call(id)).await;
-        }
-    }
     Ok(())
+}
+
+/// Whether a session is open or on its way there. The list also holds ended ones.
+fn any_open(sessions: &Sessions) -> bool {
+    sessions.list().iter().any(|session| {
+        !matches!(
+            session.state,
+            SessionState::Closed | SessionState::Failed(_)
+        )
+    })
 }
 
 fn close_call(id: u64) -> Value {
@@ -196,9 +249,9 @@ async fn run_one(host: Host, message: Value) -> Done {
         Host::Here(sessions) => {
             return Done {
                 answer: mcp::answer(Some(&sessions), &message).await,
+                here: true,
                 opened: None,
                 closed: None,
-                window: None,
             };
         }
         Host::Window(window) => window,
@@ -218,19 +271,22 @@ async fn run_one(host: Host, message: Value) -> Done {
     let is = |name: &str| worked && params["name"] == name;
     let opened = is("open_session")
         .then(|| answer.as_ref()?["result"]["structuredContent"]["session"].as_u64())
-        .flatten();
+        .flatten()
+        .map(|id| (window.clone(), id));
     let closed = is("close_session")
         .then(|| params["arguments"]["session"].as_u64())
-        .flatten();
+        .flatten()
+        .map(|id| (window.clone(), id));
     Done {
         answer,
+        here: false,
         opened,
         closed,
-        window: Some(window),
     }
 }
 
-/// Send one message to the window's `/mcp`. `None` when it needed no answer.
+/// Send one message to the window's `/mcp`. `None` when it needed no answer. An answer
+/// without the window's proof comes from some other program and is an error.
 async fn post(window: &Window, message: &Value) -> Result<Option<Value>, String> {
     let text = |error: &dyn std::fmt::Display| error.to_string();
     let stream = TcpStream::connect((Ipv4Addr::LOCALHOST, window.port))
@@ -239,35 +295,36 @@ async fn post(window: &Window, message: &Value) -> Result<Option<Value>, String>
     let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
         .await
         .map_err(|error| text(&error))?;
-    let connection = tokio::spawn(connection);
+    // Dropping this cuts the connection, which tells the window to give the call up.
+    let mut open = JoinSet::new();
+    open.spawn(connection);
     let request = Request::post("/mcp")
         .header(HOST, format!("127.0.0.1:{}", window.port))
         .header(AUTHORIZATION, format!("Bearer {}", window.token))
         .header(CONTENT_TYPE, "application/json")
         .body(Body::from(message.to_string()))
         .map_err(|error| text(&error))?;
-    let result = async {
-        let response = sender
-            .send_request(request)
-            .await
-            .map_err(|error| text(&error))?;
-        let status = response.status();
-        let body = axum::body::to_bytes(Body::new(response.into_body()), MOST)
-            .await
-            .map_err(|error| text(&error))?;
-        if !status.is_success() {
-            return Err(format!("the window answered {status}"));
-        }
-        if body.is_empty() {
-            return Ok(None);
-        }
-        serde_json::from_slice(&body)
-            .map(Some)
-            .map_err(|error| text(&error))
+    let response = sender
+        .send_request(request)
+        .await
+        .map_err(|error| text(&error))?;
+    let status = response.status();
+    let proof = response.headers().get(PROOF).map(|value| value.as_bytes());
+    if proof != Some(window.proof.as_bytes()) {
+        return Err("another program answered".into());
     }
-    .await;
-    connection.abort();
-    result
+    let body = axum::body::to_bytes(Body::new(response.into_body()), MOST)
+        .await
+        .map_err(|error| text(&error))?;
+    if !status.is_success() {
+        return Err(format!("the window answered {status}"));
+    }
+    if body.is_empty() {
+        return Ok(None);
+    }
+    serde_json::from_slice(&body)
+        .map(Some)
+        .map_err(|error| text(&error))
 }
 
 #[cfg(test)]
@@ -280,6 +337,14 @@ mod tests {
         let mut config = Config::new(fixture.key());
         config.server_url = Some(fixture.url());
         Sessions::new(config).unwrap()
+    }
+
+    fn window_of(api: &crate::Running) -> Window {
+        Window {
+            port: api.port(),
+            token: api.token().to_string(),
+            proof: api.proof().to_string(),
+        }
     }
 
     fn call(id: u64, name: &str, arguments: Value) -> String {
@@ -313,11 +378,17 @@ mod tests {
         };
         send();
         let mut answers = Vec::new();
-        serve(incoming, here, window, |answer| {
-            answers.push(answer.clone());
-            send();
-            Ok(())
-        })
+        serve(
+            incoming,
+            here,
+            window,
+            |answer| {
+                answers.push(answer.clone());
+                send();
+                Ok(())
+            },
+            std::future::pending(),
+        )
         .await
         .unwrap();
         answers
@@ -330,10 +401,7 @@ mod tests {
         let shown = sessions(&fixture);
         let api = crate::serve(shown.clone(), 0).unwrap();
         let mine = shown.open(Default::default()).unwrap();
-        let window = Window {
-            port: api.port(),
-            token: api.token().to_string(),
-        };
+        let window = window_of(&api);
         let answers = talk(
             vec![
                 call(1, "open_session", json!({ "url": "https://example.com/" })),
@@ -373,6 +441,7 @@ mod tests {
                 Some(Window {
                     port: gone,
                     token: "old".into(),
+                    proof: "old".into(),
                 })
             },
         )
@@ -397,5 +466,95 @@ mod tests {
             answers[0]["result"]["content"][0]["text"],
             "There is no key."
         );
+    }
+    #[tokio::test]
+    async fn a_lost_agent_leaves_no_session_open_in_the_window() {
+        let fixture = Fixture::start();
+        let shown = sessions(&fixture);
+        let api = crate::serve(shown.clone(), 0).unwrap();
+        let window = window_of(&api);
+        let (lines, incoming) = mpsc::unbounded_channel();
+        lines.send(call(1, "open_session", json!({}))).unwrap();
+        // The answer cannot be written, because nobody is there to read it.
+        let result = serve(
+            incoming,
+            || panic!("the window is there"),
+            || Some(window.clone()),
+            |_| Err(std::io::ErrorKind::BrokenPipe.into()),
+            std::future::pending(),
+        )
+        .await;
+        assert!(result.is_err());
+        assert!(shown.list().is_empty());
+
+        // The same when the system ends the program once the session is open.
+        let (lines, incoming) = mpsc::unbounded_channel();
+        lines.send(call(1, "open_session", json!({}))).unwrap();
+        let answered = std::cell::Cell::new(Some(()));
+        let (tell, told) = tokio::sync::oneshot::channel::<()>();
+        let mut tell = Some(tell);
+        serve(
+            incoming,
+            || panic!("the window is there"),
+            || Some(window.clone()),
+            |_| {
+                answered.take();
+                tell.take();
+                Ok(())
+            },
+            async {
+                let _ = told.await;
+            },
+        )
+        .await
+        .unwrap();
+        assert!(answered.take().is_none());
+        assert!(shown.list().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_program_that_took_the_port_gets_no_calls() {
+        let fixture = Fixture::start();
+        let other = sessions(&fixture);
+        let own = sessions(&fixture);
+        let api = crate::serve(other.clone(), 0).unwrap();
+        let mut window = window_of(&api);
+        window.proof = "what the real window would send".into();
+        let answers = talk(
+            vec![call(1, "open_session", json!({}))],
+            || Ok(own.clone()),
+            || Some(window.clone()),
+        )
+        .await;
+        assert_eq!(answers[0]["result"]["structuredContent"]["session"], 1);
+        assert!(other.list().is_empty());
+        assert_eq!(own.list().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_key_saved_later_is_used_for_the_next_session() {
+        let fixture = Fixture::start();
+        let tries = std::cell::Cell::new(0);
+        let answers = talk(
+            vec![
+                call(1, "open_session", json!({})),
+                call(2, "open_session", json!({})),
+            ],
+            || {
+                tries.set(tries.get() + 1);
+                let key = if tries.get() == 1 {
+                    "revoked"
+                } else {
+                    fixture.key()
+                };
+                let mut config = Config::new(key);
+                config.server_url = Some(fixture.url());
+                Ok(Sessions::new(config).unwrap())
+            },
+            || None,
+        )
+        .await;
+        assert_eq!(answers[0]["result"]["isError"], true);
+        assert_ne!(answers[1]["result"]["isError"], true);
     }
 }

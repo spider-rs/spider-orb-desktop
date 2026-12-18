@@ -215,9 +215,11 @@ impl Workspace {
                     self.log_scroll.scroll_to_bottom();
                 }
                 // A program opened it through the local API. With nothing else on
-                // show, the person sees it at once.
+                // show, the person sees it at once, unless they are typing an address.
                 Update::Opened(id)
-                    if self.selected.is_none() && self.sessions.get(id).is_some() =>
+                    if self.selected.is_none()
+                        && self.sessions.get(id).is_some()
+                        && !self.address.focus_handle(cx).is_focused(window) =>
                 {
                     self.select(id, window, cx);
                 }
@@ -306,6 +308,10 @@ impl Workspace {
     fn match_page_size(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.selected else { return };
         if !self.sessions.get(id).is_some_and(|s| s.state.is_open()) {
+            return;
+        }
+        // A program clicks at positions it has read, and a new size would move them.
+        if self.sessions.is_by_program(id) {
             return;
         }
         let Some(size) = self.picture_area.get().and_then(input_map::page_size) else {

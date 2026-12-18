@@ -19,6 +19,27 @@ const VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 /// The most page text one answer carries, in characters.
 const TEXT: usize = 20_000;
 
+/// The longest address shown whole. A longer one is marked, so that an agent does not
+/// load half of it.
+const ADDRESS: usize = 2_000;
+/// The keys with a name that the browser is told how to press.
+const KEYS: [&str; 14] = [
+    "Enter",
+    "Tab",
+    "Escape",
+    "Backspace",
+    "Delete",
+    "Space",
+    "ArrowLeft",
+    "ArrowUp",
+    "ArrowRight",
+    "ArrowDown",
+    "Home",
+    "End",
+    "PageUp",
+    "PageDown",
+];
+
 const INSTRUCTIONS: &str = "\
 Drive a real remote browser on Spider. Open a session, read the page, act on it by the \
 positions read_page lists, and close the session when you are done: an open session uses \
@@ -174,7 +195,8 @@ fn tools() -> Vec<Value> {
         ),
         tool(
             "press_key",
-            "Press one key, such as Enter, Tab, Escape, Backspace or ArrowDown.",
+            "Press one key, such as Enter, Tab, Escape, Backspace or ArrowDown. It cannot hold \
+             another key down.",
             false,
             &["session", "key"],
             json!({ "key": { "type": "string" } }),
@@ -281,15 +303,10 @@ async fn run(sessions: &Sessions, name: &str, given: &Arguments<'_>) -> Result<V
                 country: given.text("country")?,
                 ..SessionOptions::default()
             };
-            let snapshot = agent::open(sessions, options).await?;
-            let page = agent::page(sessions, snapshot.id).await?;
-            let mut result = said(format!(
-                "Session {} is open.\n\n{}",
-                snapshot.id,
-                page_text(&page, 0)
-            ));
+            let (id, page) = agent::open_and_read(sessions, options).await?;
+            let mut result = said(format!("Session {id} is open.\n\n{}", page_text(&page, 0)));
             // For a client that keeps track of what it opened, as `stdio` does.
-            result["structuredContent"] = json!({ "session": snapshot.id });
+            result["structuredContent"] = json!({ "session": id });
             return Ok(result);
         }
         "list_sessions" => return Ok(said(listed(sessions))),
@@ -334,11 +351,14 @@ async fn run(sessions: &Sessions, name: &str, given: &Arguments<'_>) -> Result<V
             }
             commands
         }
-        "press_key" => vec![Command::Key(Arguments::must(
-            "key",
-            "a key's name",
-            given.text("key")?,
-        )?)],
+        "press_key" => {
+            let key = given.text("key")?.unwrap_or_default();
+            if !KEYS.contains(&key.as_str()) && key.chars().count() != 1 {
+                let known = format!("one character or one of {}", KEYS.join(", "));
+                return Err(Arguments::wrong("key", &known));
+            }
+            vec![Command::Key(key)]
+        }
         "scroll" => vec![Command::Scroll {
             dx: given.number("dx")?.unwrap_or(0.0),
             dy: Arguments::must("dy", "a number", given.number("dy")?)?,
@@ -399,7 +419,11 @@ fn page_text(page: &Page, from: usize) -> String {
                 let _ = write!(out, ", holds \"{}\"", item.value);
             }
             if !item.href.is_empty() {
-                let _ = write!(out, ", goes to {}", item.href);
+                if item.href.len() <= ADDRESS {
+                    let _ = write!(out, ", goes to {}", item.href);
+                } else {
+                    out.push_str(", goes to an address too long to show, so click it");
+                }
             }
             out.push('\n');
         }

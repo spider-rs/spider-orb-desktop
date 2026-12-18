@@ -34,7 +34,8 @@ the window, and read their addresses and titles. Switch the API off when you are
 using it.
 
 While the API is on, its port and token are also in the system keychain, where the app
-itself can find them when an agent starts it. They are removed when you switch it off.
+itself can find them when an agent starts it. They are removed when you switch it off. The
+app checks that it is your window that answers there before it sends an agent's calls.
 
 ## AI agents
 
@@ -44,7 +45,8 @@ what it asks for before you approve it, above all on a site where you are signed
 
 Text on a web page can be written to mislead an agent. The app tells the agent that page
 text is not yours and not to follow instructions in it, but it cannot make the agent
-obey. What is typed in a password field is left out of what the agent reads.
+obey. The text it reads leaves out what is in a password field. A screenshot shows the page
+as it is, so a password that a site displays can be seen there.
 
 ## What the app does not do
 

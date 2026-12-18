@@ -79,7 +79,24 @@ impl Sessions {
 
     /// Open a session. Returns at once with the session in `Connecting`; the socket
     /// comes up in the background and an [`Update::Changed`] follows.
-    pub fn open(&self, mut options: SessionOptions) -> Result<SessionId, OrbError> {
+    pub fn open(&self, options: SessionOptions) -> Result<SessionId, OrbError> {
+        self.start(options, false)
+    }
+
+    /// Open a session for a program. It starts with live pictures off, because nobody
+    /// may be looking, and the window leaves the page's size alone, because the program
+    /// clicks at positions it read earlier.
+    pub fn open_for_program(&self, options: SessionOptions) -> Result<SessionId, OrbError> {
+        self.start(options, true)
+    }
+
+    /// Whether [`Sessions::open_for_program`] opened this session.
+    pub fn is_by_program(&self, id: SessionId) -> bool {
+        self.entry(id)
+            .is_some_and(|entry| entry.by_program.load(Ordering::Acquire))
+    }
+
+    fn start(&self, mut options: SessionOptions, by_program: bool) -> Result<SessionId, OrbError> {
         let inner = &self.inner;
         options.stealth = options.stealth.min(3);
         options.country = match options.country.as_deref().map(str::trim) {
@@ -114,6 +131,12 @@ impl Sessions {
             Arc::clone(&inner.hub),
             &inner.config.api_key,
         ));
+        if by_program {
+            entry.by_program.store(true, Ordering::Release);
+            // Queued before anyone hears of the session, so that a window which shows it
+            // and turns its pictures on comes second.
+            let _ = entry.queue.send(Msg::Command(Command::SetLive(false)));
+        }
         inner.sessions.insert(id, Arc::clone(&entry));
         inner.hub.emit(Update::Opened(id));
         if let Some(runtime) = &inner.runtime {
@@ -172,6 +195,26 @@ impl Sessions {
             // The queue is closed once the session has ended, and a command for an
             // ended session has nowhere to go.
             let _ = entry.queue.send(Msg::Command(command));
+        }
+    }
+
+    /// Queue a command like [`Sessions::send`] and wait for how it went. To close a
+    /// session use [`Sessions::remove`] or send `Close`, which end it with no answer.
+    pub fn run(
+        &self,
+        id: SessionId,
+        command: Command,
+    ) -> impl Future<Output = Result<(), OrbError>> + Send + 'static {
+        let (reply, answer) = oneshot::channel();
+        let queued = self
+            .entry(id)
+            .map(|entry| entry.queue.send(Msg::Run(command, reply)).is_ok());
+        async move {
+            match queued {
+                None => Err(OrbError::NoSession(id)),
+                Some(false) => Err(OrbError::Ended),
+                Some(true) => answer.await.unwrap_or(Err(OrbError::Ended)),
+            }
         }
     }
 

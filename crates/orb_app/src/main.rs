@@ -26,7 +26,7 @@ use gpui::{
     WindowBounds, WindowOptions, actions, px, size,
 };
 use gpui_component::{Root, TitleBar};
-use orb_api::stdio::{self, Window};
+use orb_api::stdio;
 use orb_core::{Config, Sessions, key, server};
 
 use crate::app::{Launch, OrbApp};
@@ -79,12 +79,10 @@ fn serve_agent() -> Result<(), String> {
         config.server_url = server::from_env(Some(source));
         Sessions::new(config).map_err(|error| format!("Could not start: {error}"))
     };
-    // A run on a stand-in for the service is a test, and keeps to itself.
-    let stand_in = server::from_env(Some(key::Source::Environment)).is_some();
-    let window = || {
-        let (port, token) = (!stand_in).then(key::window)??;
-        Some(Window { port, token })
-    };
+    // The window runs on its own key. An agent that was given one keeps to that, or its
+    // sessions would be charged to another account.
+    let given = std::env::var(key::ENV).is_ok_and(|key| key::clean(&key).is_some());
+    let window = || (!given).then(key::window).flatten();
     stdio::run(here, window).map_err(|error| format!("Could not go on: {error}"))
 }
 

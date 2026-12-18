@@ -43,9 +43,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
-use orb_core::{
-    Command, OrbError, Reply, Request, SessionId, SessionOptions, SessionSnapshot, Sessions,
-};
+use orb_core::{OrbError, Reply, Request, SessionId, SessionOptions, SessionSnapshot, Sessions};
 use serde_json::{Value, json};
 use tokio::sync::{Semaphore, oneshot};
 use tokio::task::JoinSet;
@@ -61,10 +59,14 @@ const MAX_CONNECTIONS: usize = 32;
 /// idle between requests.
 const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// The header of an `/mcp` answer that holds [`Running::proof`].
+pub(crate) const PROOF: &str = "x-spider-orb";
+
 /// The API while it runs. It stops when this is dropped.
 pub struct Running {
     addr: SocketAddr,
     token: String,
+    proof: String,
     stop: Option<oneshot::Sender<()>>,
     thread: Option<thread::JoinHandle<()>>,
 }
@@ -88,6 +90,12 @@ impl Running {
     /// every start.
     pub fn token(&self) -> &str {
         &self.token
+    }
+
+    /// What `/mcp` answers carry in [`PROOF`], so that the caller knows this is the
+    /// program that made the token.
+    pub fn proof(&self) -> &str {
+        &self.proof
     }
 
     /// Stop listening and cut any call still running. Sessions those calls opened
@@ -130,9 +138,11 @@ pub fn serve(sessions: Sessions, port: u16) -> std::io::Result<Running> {
     listener.set_nonblocking(true)?;
     let addr = listener.local_addr()?;
     let token = new_token()?;
+    let proof = new_token()?;
     let state = Arc::new(Shared {
         sessions,
         token: token.clone(),
+        proof: proof.clone(),
         hosts: [
             format!("127.0.0.1:{}", addr.port()),
             format!("localhost:{}", addr.port()),
@@ -160,6 +170,7 @@ pub fn serve(sessions: Sessions, port: u16) -> std::io::Result<Running> {
     Ok(Running {
         addr,
         token,
+        proof,
         stop: Some(stop),
         thread: Some(thread),
     })
@@ -205,6 +216,7 @@ fn new_token() -> std::io::Result<String> {
 struct Shared {
     sessions: Sessions,
     token: String,
+    proof: String,
     /// The two `Host` values that mean this machine and this port.
     hosts: [String; 2],
 }
@@ -359,12 +371,12 @@ fn session_id(text: &str) -> Result<SessionId, Failure> {
 /// A session opened here starts with live pictures off: a program that calls the API
 /// is not looking at them. The window turns them on for the session it shows.
 fn open(sessions: &Sessions, options: SessionOptions) -> Result<SessionId, Failure> {
-    let id = sessions.open(options).map_err(|error| match error {
-        OrbError::Other(text) => Failure(StatusCode::BAD_REQUEST, text),
-        other => other.into(),
-    })?;
-    sessions.send(id, Command::SetLive(false));
-    Ok(id)
+    sessions
+        .open_for_program(options)
+        .map_err(|error| match error {
+            OrbError::Other(text) => Failure(StatusCode::BAD_REQUEST, text),
+            other => other.into(),
+        })
 }
 
 /// Bound a call. The futures from `Sessions` have no time limit of their own.
@@ -468,8 +480,15 @@ async fn navigate(
         .map(axum::Json)
 }
 
-async fn mcp_message(State(shared): App, bytes: Bytes) -> Response {
-    let Ok(message) = serde_json::from_slice::<Value>(&bytes) else {
+async fn mcp_message(State(shared): App, bytes: Bytes) -> impl IntoResponse {
+    (
+        [(PROOF, shared.proof.clone())],
+        mcp_answer(&shared, &bytes).await,
+    )
+}
+
+async fn mcp_answer(shared: &Shared, bytes: &Bytes) -> Response {
+    let Ok(message) = serde_json::from_slice::<Value>(bytes) else {
         let answer = mcp::failure(&Value::Null, -32700, "This is not valid JSON.");
         return (StatusCode::BAD_REQUEST, axum::Json(answer)).into_response();
     };

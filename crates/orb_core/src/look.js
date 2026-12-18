@@ -50,8 +50,10 @@
   };
   const valueOf = (element) => {
     const type = element.type || "";
-    // What is in a password field is never read off the page.
-    if (type === "password" || type === "hidden") return "";
+    // What is in a password field is not read off the page, and neither is what is in
+    // one that the site has switched to show its text.
+    const secret = /password/.test(element.getAttribute("autocomplete") || "");
+    if (type === "password" || type === "hidden" || secret) return "";
     if (type === "checkbox" || type === "radio") return element.checked ? "checked" : "";
     if (element.tagName === "SELECT") {
       const chosen = element.selectedOptions[0];
@@ -86,13 +88,13 @@
       kind: kindOf(element),
       name: nameOf(element),
       value: valueOf(element),
-      href: element.tagName === "A" ? element.href.slice(0, 300) : "",
+      href: element.tagName === "A" ? String(element.href) : "",
       x,
       y,
     });
   }
   const page = document.documentElement;
-  return JSON.stringify({
+  const answer = JSON.stringify({
     url: location.href,
     title: document.title,
     width,
@@ -102,4 +104,9 @@
     elements,
     text: ((document.body && document.body.innerText) || "").trim().slice(0, 1000000),
   });
+  // Half of an emoji, which a page can hold and the cuts above can make, is written as
+  // an escape that a strict reader refuses. Other escapes are passed over whole.
+  return answer.replace(/\\(?:u(d[89a-f][0-9a-f]{2})|.)/g, (escape, half) =>
+    half ? "\ufffd" : escape,
+  );
 })()

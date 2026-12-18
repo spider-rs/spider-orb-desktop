@@ -379,6 +379,13 @@ impl Conn {
                         self.entry.log(LogKind::Error, error.to_string());
                     }
                 }
+                Some(Msg::Run(command, reply)) => {
+                    let result = self.run(command).await;
+                    if let Err(error) = &result {
+                        self.entry.log(LogKind::Error, error.to_string());
+                    }
+                    let _ = reply.send(result);
+                }
                 Some(Msg::Request(request, reply)) => {
                     let _ = reply.send(self.answer(request).await);
                 }

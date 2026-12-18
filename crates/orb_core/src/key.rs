@@ -30,7 +30,8 @@ pub fn load() -> Option<(String, Source)> {
 /// Tidy what a person pasted: trim it, and drop a leading `Bearer `. `None` when
 /// nothing usable is left.
 pub fn clean(pasted: &str) -> Option<String> {
-    let mut key = pasted.trim();
+    // A file saved on Windows can start with a byte order mark, which trim leaves.
+    let mut key = pasted.trim_start_matches('\u{feff}').trim();
     // Keys are often copied out of a header or a quoted example.
     for quote in ['"', '\'', '`'] {
         if let Some(inner) = key
@@ -45,11 +46,11 @@ pub fn clean(pasted: &str) -> Option<String> {
     {
         key = key[7..].trim();
     }
-    // A key is one word. Anything with a gap or a control character in it is a
-    // sentence or a broken paste, and sending it would only fail later.
+    // A key is one word of plain characters. Anything else is a sentence or a broken
+    // paste, and sending it would only fail later.
     if key.is_empty()
         || key.eq_ignore_ascii_case("bearer")
-        || key.chars().any(|c| c.is_whitespace() || c.is_control())
+        || !key.chars().all(|c| c.is_ascii_graphic())
     {
         return None;
     }
@@ -66,17 +67,35 @@ pub fn clear() -> Result<(), OrbError> {
     clear_from(&Keychain(ACCOUNT))
 }
 
-/// Leave word of the window's local API, its port and token, for the same program when
-/// an agent starts it. The keychain keeps the token out of every file.
-pub fn share_window(port: u16, token: &str) -> Result<(), OrbError> {
+/// How `spider-orb mcp` reaches the window's local API.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Window {
+    pub port: u16,
+    /// What a caller sends to show that it may call.
+    pub token: String,
+    /// What the window sends back to show that it is the window. It goes only to a
+    /// caller with the token, so a program that takes the port over later lacks it.
+    pub proof: String,
+}
+
+// Written by hand so that printing one can never show its secrets.
+impl std::fmt::Debug for Window {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Window({})", self.port)
+    }
+}
+
+/// Leave word of the window's local API for the same program when an agent starts it.
+/// The keychain keeps its secrets out of every file.
+pub fn share_window(window: &Window) -> Result<(), OrbError> {
+    let Window { port, token, proof } = window;
     Keychain(WINDOW)
-        .set(&format!("{port} {token}"))
+        .set(&format!("{port} {token} {proof}"))
         .map_err(OrbError::Other)
 }
 
-/// The port and token of the window's local API, if a window left word of one. It may
-/// have stopped since.
-pub fn window() -> Option<(u16, String)> {
+/// The window's local API, if a window left word of one. It may have stopped since.
+pub fn window() -> Option<Window> {
     window_from(&Keychain(WINDOW).get().ok().flatten()?)
 }
 
@@ -85,9 +104,14 @@ pub fn forget_window() {
     let _ = Keychain(WINDOW).delete();
 }
 
-fn window_from(stored: &str) -> Option<(u16, String)> {
-    let (port, token) = stored.split_once(' ')?;
-    Some((port.parse().ok()?, token.to_string()))
+fn window_from(stored: &str) -> Option<Window> {
+    let mut parts = stored.split(' ');
+    let mut part = || parts.next().filter(|part| !part.is_empty());
+    Some(Window {
+        port: part()?.parse().ok()?,
+        token: part()?.to_string(),
+        proof: part()?.to_string(),
+    })
 }
 
 /// A place a key can be kept. The real one is the system keychain; tests use one in
@@ -209,6 +233,8 @@ mod tests {
         assert_eq!(clean("   "), None);
         assert_eq!(clean("Bearer "), None);
         assert_eq!(clean("my key is sk-abc"), None);
+        assert_eq!(clean("\u{feff}sk-abc\r\n").as_deref(), Some("sk-abc"));
+        assert_eq!(clean("sk-\u{200b}abc"), None);
         // Quotes with nothing between them, nested and alone.
         for broken in ["\"'\"", "\"`\"", "'`'", "\"\"", "''"] {
             clean(broken);
@@ -237,9 +263,21 @@ mod tests {
     }
 
     #[test]
-    fn a_window_is_a_port_and_a_token() {
-        assert_eq!(window_from("7717 abc"), Some((7717, "abc".into())));
-        for broken in ["", "7717", "x abc", "99999 abc"] {
+    fn a_window_is_a_port_a_token_and_a_proof() {
+        let window = window_from("7717 abc def").unwrap();
+        assert_eq!(
+            (window.port, &*window.token, &*window.proof),
+            (7717, "abc", "def")
+        );
+        assert_eq!(format!("{window:?}"), "Window(7717)");
+        for broken in [
+            "",
+            "7717",
+            "7717 abc",
+            "7717  def",
+            "x abc def",
+            "99999 abc def",
+        ] {
             assert_eq!(window_from(broken), None, "{broken}");
         }
     }

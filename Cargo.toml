@@ -16,7 +16,7 @@ orb_core = { path = "crates/orb_core" }
 orb_api = { path = "crates/orb_api" }
 orb_fixture = { path = "crates/orb_fixture" }
 spider-browser = { version = "0.4.0", default-features = false }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "io-util"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "io-util", "signal"] }
 tokio-tungstenite = "0.24"
 futures-util = "0.3"
 serde = { version = "1", features = ["derive"] }

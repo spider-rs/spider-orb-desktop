@@ -708,6 +708,7 @@ fn an_agent_is_told_what_went_wrong() {
     for (name, arguments) in [
         ("click", json!({ "session": 1, "x": "left", "y": 1 })),
         ("read_page", json!({})),
+        ("press_key", json!({ "session": 1, "key": "Control+A" })),
         ("fly", json!({})),
     ] {
         let answer = mcp(

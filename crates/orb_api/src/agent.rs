@@ -1,17 +1,17 @@
 //! What a program does in a session step by step: read the page, act, read it again.
 //! The HTTP routes and the MCP tools both come here.
 
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use orb_core::{
-    Command, LogKind, OrbError, Reply, Request, SessionId, SessionOptions, SessionSnapshot,
-    Sessions,
+    Command, OrbError, Reply, Request, SessionId, SessionOptions, SessionSnapshot, Sessions,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::{Failure, Temporary, loaded, within};
 
-/// How long a page gets to start on what an action set off, before it is read.
+/// How long a page gets to start on what an action set off, before it is read. Once a
+/// load has started, the service holds the reading back until the new page is there.
 const REACT: Duration = Duration::from_millis(500);
 
 /// The page as it stands, as `Request::Look` reads it.
@@ -57,6 +57,21 @@ pub(crate) async fn open(
     Ok(snapshot)
 }
 
+/// Open a session and read its first page. The session is kept only if both work, since
+/// a caller that gets an error has no number to close it by.
+pub(crate) async fn open_and_read(
+    sessions: &Sessions,
+    options: SessionOptions,
+) -> Result<(SessionId, Page), Failure> {
+    let session = Temporary::open(sessions, options)?;
+    within(sessions.ready(session.id)).await?;
+    loaded(sessions, session.id)?;
+    let page = page(sessions, session.id).await?;
+    let id = session.id;
+    session.keep();
+    Ok((id, page))
+}
+
 pub(crate) async fn navigate(
     sessions: &Sessions,
     id: SessionId,
@@ -88,25 +103,15 @@ pub(crate) async fn picture(sessions: &Sessions, id: SessionId) -> Result<Vec<u8
     }
 }
 
-/// Run commands in order, then read the page they led to.
+/// Run commands in order, up to the first that fails, then read the page they led to.
 pub(crate) async fn act(
     sessions: &Sessions,
     id: SessionId,
     commands: Vec<Command>,
 ) -> Result<Page, Failure> {
-    let start = SystemTime::now();
     for command in commands {
-        sessions.send(id, command);
-    }
-    // This waits its turn behind the commands, so they have run once it answers.
-    page(sessions, id).await?;
-    // A command that fails says so only in the session's log.
-    let failed = sessions
-        .log(id)
-        .into_iter()
-        .find(|line| line.kind == LogKind::Error && line.at >= start);
-    if let Some(line) = failed {
-        return Err(OrbError::Other(line.text).into());
+        // Text must not go into another field because the click on this one failed.
+        within(sessions.run(id, command)).await?;
     }
     tokio::time::sleep(REACT).await;
     page(sessions, id).await
