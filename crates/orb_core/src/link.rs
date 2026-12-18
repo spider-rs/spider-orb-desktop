@@ -72,12 +72,17 @@ impl Link {
     }
 
     /// A picture for the live view, base64 encoded. It is a JPEG, which is a fraction
-    /// of a PNG's size.
+    /// of a PNG's size. It shows the part of the page that is scrolled into view: by
+    /// default the service sends the whole page, and clicks on that would miss.
     pub(crate) async fn live_picture(&self) -> Result<String> {
         let result = self
             .command(
                 "Page.captureScreenshot",
-                json!({ "format": "jpeg", "quality": 70 }),
+                json!({
+                    "format": "jpeg",
+                    "quality": 70,
+                    "captureBeyondViewport": false,
+                }),
             )
             .await?;
         result
