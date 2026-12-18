@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -13,19 +14,23 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # While the repo is private, scripts/check.sh on our own machines is the gate, and
-  # the jobs here are skipped. The crates with no window build anywhere.
+  # The crates with no window, and the checks on the whole repo.
   core:
-    if: ${{ !github.event.repository.private }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: gitleaks/gitleaks-action@v2
+      - name: No keys in the history
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GITLEAKS_LICENSE: ${{ secrets.GITLEAKS_LICENSE }}
+          VERSION: 8.30.1
+          SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+        run: |
+          file="gitleaks_${VERSION}_linux_x64.tar.gz"
+          curl -fsSLO "https://github.com/gitleaks/gitleaks/releases/download/v${VERSION}/${file}"
+          echo "${SHA256}  ${file}" | sha256sum -c -
+          tar -xzf "${file}" -C "${RUNNER_TEMP}" gitleaks
+          "${RUNNER_TEMP}/gitleaks" detect --no-banner
       - uses: dtolnay/rust-toolchain@1.100.1
         with:
           components: rustfmt, clippy
@@ -39,7 +44,6 @@ jobs:
 
   # The window needs a Mac.
   app:
-    if: ${{ !github.event.repository.private }}
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
