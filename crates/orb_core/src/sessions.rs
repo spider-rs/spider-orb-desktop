@@ -180,8 +180,9 @@ impl Sessions {
             .map(|error| OrbError::clone(&error))
     }
 
-    /// Queue a command and return. Commands of one session run in the order sent,
-    /// except that `Close` does not wait for a connection or a page load.
+    /// Queue a command and return. Commands of one session start in the order sent, but
+    /// input does not wait for a page load, and a new load takes the place of one that
+    /// is still running. `Stop` and `Close` wait for nothing that is slow.
     pub fn send(&self, id: SessionId, command: Command) {
         if let Some(entry) = self.entry(id) {
             if command == Command::Close
@@ -218,7 +219,8 @@ impl Sessions {
         }
     }
 
-    /// Read something from a session. The future runs on this crate's runtime and can
+    /// Read something from a session, once every command sent before this has run and
+    /// the page has loaded. The future runs on this crate's runtime and can
     /// be awaited anywhere.
     pub fn request(
         &self,

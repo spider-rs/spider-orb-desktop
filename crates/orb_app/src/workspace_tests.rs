@@ -182,8 +182,9 @@ fn the_activity_log_stays_on_its_newest_line(cx: &mut TestAppContext) {
     let sessions = workspace.read_with(cx, |workspace, _| workspace.sessions.clone());
     for round in 0..40 {
         let url = if round % 2 == 0 { other } else { HOME };
-        sessions.send(id, Command::Navigate(url.to_owned()));
+        // Counted first: a quick load can be written down before the next line runs.
         let lines = sessions.log(id).len();
+        sessions.send(id, Command::Navigate(url.to_owned()));
         wait(cx, "a load to be written down", |_| {
             sessions.log(id).len() >= lines + 2
         });
@@ -198,6 +199,112 @@ fn the_activity_log_stays_on_its_newest_line(cx: &mut TestAppContext) {
             (moved.y + hidden.y).abs() < px(1.),
             "the log is {moved:?} into {hidden:?}, not at its end"
         );
+    });
+
+    // Someone who scrolled up to read is not pulled back down by a new line.
+    let reading = gpui::point(px(0.), px(-20.));
+    workspace.read_with(cx, |workspace, _| workspace.log_scroll.set_offset(reading));
+    draw(cx);
+    let lines = sessions.log(id).len();
+    sessions.send(id, Command::Navigate(HOME.to_owned()));
+    wait(cx, "one more load", |_| sessions.log(id).len() >= lines + 2);
+    draw(cx);
+    workspace.read_with(cx, |workspace, _| {
+        assert_eq!(workspace.log_scroll.offset().y, reading.y);
+    });
+    workspace.read_with(cx, |workspace, _| workspace.close_all());
+}
+
+/// Every wheel turn the fixture was sent: where, and how far down.
+fn wheel_turns(fixture: &Fixture) -> Vec<(f64, f64, f64)> {
+    let side = |call: &Value, name: &str| call.get(name).and_then(Value::as_f64).unwrap_or(-1.);
+    fixture
+        .calls_to("Input.dispatchMouseEvent")
+        .iter()
+        .filter(|call| call.get("type").and_then(Value::as_str) == Some("mouseWheel"))
+        .map(|call| (side(call, "x"), side(call, "y"), side(call, "deltaY")))
+        .collect()
+}
+
+#[gpui::test]
+fn the_wheel_scrolls_what_is_under_the_pointer(cx: &mut TestAppContext) {
+    let fixture = Fixture::start();
+    let (workspace, cx) = view(&fixture, cx);
+    open_home(&workspace, cx);
+    let area = workspace
+        .read_with(cx, |workspace, _| workspace.picture_area.get())
+        .expect("the area is laid out");
+    fixture.clear_calls();
+
+    // Two movements this close together are more than is sent on, yet the wheel must
+    // turn where the second one ended.
+    let at = |part: f64| {
+        gpui::point(
+            px((area.x + area.width * part) as f32),
+            px((area.y + area.height / 2.) as f32),
+        )
+    };
+    cx.simulate_mouse_move(at(0.25), None, gpui::Modifiers::default());
+    cx.simulate_mouse_move(at(0.75), None, gpui::Modifiers::default());
+    for _ in 0..30 {
+        cx.simulate_event(gpui::ScrollEvent {
+            position: at(0.75),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-10.))),
+            ..Default::default()
+        });
+    }
+    let (wide, scale) = workspace.read_with(cx, |workspace, _| {
+        let picture = workspace.picture.as_ref().expect("a picture is on show");
+        let fit = input_map::fit(area, picture.width, picture.height).expect("it fits");
+        (f64::from(picture.width), fit.scale)
+    });
+    wait(cx, "the whole scroll to reach the page", |_| {
+        let total: f64 = wheel_turns(&fixture).iter().map(|turn| turn.2).sum();
+        (total - 300. / scale).abs() < 1.
+    });
+    for (x, ..) in wheel_turns(&fixture) {
+        assert!((x - wide * 0.75).abs() < 2., "scrolled at {x} of {wide}");
+    }
+    workspace.read_with(cx, |workspace, _| workspace.close_all());
+}
+
+#[gpui::test]
+fn the_window_stays_in_hand_while_the_page_does_not_answer(cx: &mut TestAppContext) {
+    let fixture = Fixture::start();
+    let (workspace, cx) = view(&fixture, cx);
+    open_home(&workspace, cx);
+    let state = |cx: &mut VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| workspace.current().map(|s| s.state))
+    };
+
+    fixture.stall(true);
+    workspace.read_with(cx, |workspace, _| {
+        workspace.send(Command::Navigate("https://example.org/".to_owned()));
+    });
+    wait(cx, "the load to start", |cx| {
+        state(cx) == Some(SessionState::Loading)
+    });
+    // Drawing never waits for the page.
+    let started = Instant::now();
+    for _ in 0..20 {
+        draw(cx);
+    }
+    assert!(started.elapsed() < Duration::from_secs(5));
+
+    workspace.read_with(cx, |workspace, _| workspace.send(Command::Stop));
+    wait(cx, "the load to be given up", |cx| {
+        state(cx) == Some(SessionState::Ready)
+    });
+    fixture.stall(false);
+    workspace.read_with(cx, |workspace, _| {
+        workspace.send(Command::Navigate(HOME.to_owned()));
+    });
+    wait(cx, "the next page", |cx| {
+        workspace.read_with(cx, |workspace, _| {
+            workspace
+                .current()
+                .is_some_and(|s| s.state == SessionState::Ready && s.url == HOME)
+        })
     });
     workspace.read_with(cx, |workspace, _| workspace.close_all());
 }

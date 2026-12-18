@@ -141,6 +141,7 @@ impl Entry {
             options,
             opened_at: SystemTime::now(),
             live: false,
+            busy: false,
             frame_seq: 0,
         };
         Self {
@@ -224,6 +225,15 @@ impl Entry {
         });
         self.log.rcu(|current| {
             let mut next = VecDeque::clone(current);
+            // The cost is told every few seconds. One running line keeps it from
+            // pushing everything else out of the log.
+            if kind == LogKind::Metering
+                && next
+                    .back()
+                    .is_some_and(|last| last.kind == LogKind::Metering)
+            {
+                next.pop_back();
+            }
             next.push_back(Arc::clone(&line));
             while next.len() > LOG_LINES {
                 next.pop_front();
@@ -267,6 +277,10 @@ impl Entry {
             height,
         })));
         self.hub.emit(Update::Frame(self.id));
+    }
+
+    pub(crate) fn frame_number(&self) -> u64 {
+        self.frame_seq.load(Ordering::Acquire)
     }
 
     pub(crate) fn live(&self) -> bool {
@@ -382,6 +396,21 @@ mod tests {
         assert_eq!(lines.len(), 500);
         assert_eq!(lines[0].text, "line 25");
         assert_eq!(lines[499].text, "line 524");
+    }
+
+    #[test]
+    fn the_cost_takes_one_line_until_something_else_happens() {
+        let (entry, _updates) = entry("key");
+        entry.log(LogKind::Metering, "1 credit");
+        entry.log(LogKind::Metering, "2 credits");
+        entry.log(LogKind::Navigation, "Loading");
+        entry.log(LogKind::Metering, "3 credits");
+        let lines: Vec<_> = entry
+            .log_lines()
+            .into_iter()
+            .map(|line| line.text)
+            .collect();
+        assert_eq!(lines, ["2 credits", "Loading", "3 credits"]);
     }
 
     #[test]

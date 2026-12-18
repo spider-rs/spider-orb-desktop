@@ -5,7 +5,9 @@
 //! can feed it while it attaches. The session underneath it is public and takes
 //! `&self` throughout, so this wraps it directly.
 
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::Poll;
 
 use serde_json::{Value, json};
 use spider_browser::Result;
@@ -93,26 +95,41 @@ impl Link {
     }
 
     pub(crate) async fn click(&self, x: f64, y: f64) -> Result<()> {
-        self.0.click_point(x, y).await
+        self.mouse(
+            [("mouseMoved", 0), ("mousePressed", 1), ("mouseReleased", 1)],
+            x,
+            y,
+        )
+        .await
+    }
+
+    /// Send several mouse events and wait for all the answers together. Sent one by
+    /// one, a page that stops answering halfway would be left with the button down.
+    async fn mouse<const N: usize>(&self, events: [(&str, u32); N], x: f64, y: f64) -> Result<()> {
+        let mut sent = Vec::with_capacity(N);
+        for (kind, count) in events {
+            let button = if count == 0 { "none" } else { "left" };
+            let mut event = Box::pin(self.command(
+                "Input.dispatchMouseEvent",
+                json!({ "type": kind, "x": x, "y": y, "button": button, "clickCount": count }),
+            ));
+            // The first look at the call is what sends it, so this keeps the order.
+            match poll_once(event.as_mut()).await {
+                Some(answer) => drop(answer?),
+                None => sent.push(event),
+            }
+        }
+        for event in sent {
+            event.await?;
+        }
+        Ok(())
     }
 
     /// The second click of a double click. The SDK's own double click sends both, and
     /// the page has already had the first one.
     pub(crate) async fn second_click(&self, x: f64, y: f64) -> Result<()> {
-        for kind in ["mousePressed", "mouseReleased"] {
-            self.command(
-                "Input.dispatchMouseEvent",
-                json!({
-                    "type": kind,
-                    "x": x,
-                    "y": y,
-                    "button": "left",
-                    "clickCount": 2,
-                }),
-            )
-            .await?;
-        }
-        Ok(())
+        self.mouse([("mousePressed", 2), ("mouseReleased", 2)], x, y)
+            .await
     }
 
     pub(crate) async fn hover(&self, x: f64, y: f64) -> Result<()> {
@@ -144,8 +161,11 @@ impl Link {
         if let Some(text) = text {
             down["text"] = json!(text);
         }
-        self.command("Input.dispatchKeyEvent", down).await?;
-        self.command(
+        // Both are on their way before the first answer is waited for, so a page that
+        // stops answering is not left with the key held down.
+        let mut down = Box::pin(self.command("Input.dispatchKeyEvent", down));
+        let first = poll_once(down.as_mut()).await;
+        let up = self.command(
             "Input.dispatchKeyEvent",
             json!({
                 "type": "keyUp",
@@ -153,9 +173,13 @@ impl Link {
                 "code": code,
                 "windowsVirtualKeyCode": key_code,
             }),
-        )
-        .await
-        .map(drop)
+        );
+        let up = up.await;
+        match first {
+            Some(answer) => answer?,
+            None => down.await?,
+        };
+        up.map(drop)
     }
 
     /// Turn the wheel by `dx`, `dy` CSS pixels with the pointer at `x`, `y`.
@@ -181,6 +205,17 @@ impl Link {
     pub(crate) fn destroy(&self) {
         self.0.destroy();
     }
+}
+
+/// Look at a future once. `None` when it has to wait.
+async fn poll_once<F: Future>(mut work: Pin<&mut F>) -> Option<F::Output> {
+    std::future::poll_fn(|context| {
+        Poll::Ready(match work.as_mut().poll(context) {
+            Poll::Ready(output) => Some(output),
+            Poll::Pending => None,
+        })
+    })
+    .await
 }
 
 /// The character a key types, if it types one.

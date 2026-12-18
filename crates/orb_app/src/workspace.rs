@@ -53,6 +53,8 @@ pub struct Workspace {
     /// Where the picture's area was laid out last, in window pixels.
     pub(crate) picture_area: Rc<Cell<Option<Area>>>,
     pub(crate) hovered_at: Instant,
+    /// Where on the page the pointer was last sent.
+    pub(crate) hovered_to: Option<(f64, f64)>,
     window_active: bool,
     /// The page size each session was last asked for.
     sized: HashMap<SessionId, (u32, u32)>,
@@ -177,6 +179,7 @@ impl Workspace {
             decoding: false,
             picture_area: Rc::new(Cell::new(None)),
             hovered_at: Instant::now(),
+            hovered_to: None,
             window_active: is_active(window),
             sized: HashMap::new(),
             size_wanted: None,
@@ -210,9 +213,6 @@ impl Workspace {
                 Update::Frame(id) if self.selected == Some(id) => new_frame = true,
                 Update::Changed(id) if self.selected == Some(id) => {
                     self.show_address(window, cx);
-                }
-                Update::Log(id) if self.selected == Some(id) => {
-                    self.log_scroll.scroll_to_bottom();
                 }
                 // A program opened it through the local API. With nothing else on
                 // show, the person sees it at once, unless they are typing an address.
@@ -379,6 +379,7 @@ impl Workspace {
             self.set_live(id, true);
         }
         self.drop_picture(window, cx);
+        self.hovered_to = None;
         self.clear_page_result(cx);
         self.address_shown.clear();
         let url = self

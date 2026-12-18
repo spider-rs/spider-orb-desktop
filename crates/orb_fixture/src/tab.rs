@@ -45,7 +45,7 @@ impl Tab {
     /// The next live picture as an event, if the screencast is still on.
     pub(crate) fn next_frame(&mut self, shared: &Shared) -> Option<String> {
         self.frame_due = None;
-        if !self.screencast {
+        if !self.screencast || shared.still.load(Ordering::SeqCst) {
             return None;
         }
         self.frames_sent += 1;

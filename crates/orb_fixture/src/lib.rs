@@ -137,6 +137,8 @@ pub(crate) struct Shared {
     control: broadcast::Sender<Control>,
     sockets: AtomicUsize,
     stalled: AtomicBool,
+    silent: Mutex<Vec<String>>,
+    pub(crate) still: AtomicBool,
     pub(crate) screencast: AtomicBool,
     reject_status: AtomicU16,
     close_bad_keys: AtomicBool,
@@ -159,6 +161,11 @@ impl Shared {
             return page.clone();
         }
         Page::new(&format!("Page at {url}"))
+    }
+
+    fn is_silent(&self, call: &Value) -> bool {
+        let method = call.get("method").and_then(Value::as_str).unwrap_or("");
+        self.stalled.load(Ordering::SeqCst) || lock(&self.silent).iter().any(|name| name == method)
     }
 
     pub(crate) fn credits_used(&self) -> f64 {
@@ -203,6 +210,8 @@ impl Fixture {
             control,
             sockets: AtomicUsize::new(0),
             stalled: AtomicBool::new(false),
+            silent: Mutex::new(Vec::new()),
+            still: AtomicBool::new(false),
             screencast: AtomicBool::new(true),
             reject_status: AtomicU16::new(0),
             close_bad_keys: AtomicBool::new(false),
@@ -316,6 +325,17 @@ impl Fixture {
     /// While stalled the fixture records calls and answers none of them.
     pub fn stall(&self, stalled: bool) {
         self.shared.stalled.store(stalled, Ordering::SeqCst);
+    }
+
+    /// Record calls to these methods and answer none of them, until told otherwise.
+    /// Everything else works as before.
+    pub fn leave_unanswered(&self, methods: &[&str]) {
+        *lock(&self.shared.silent) = methods.iter().map(|name| name.to_string()).collect();
+    }
+
+    /// While still, the screencast sends nothing, as when a browser misses a change.
+    pub fn hold_screencast(&self, still: bool) {
+        self.shared.still.store(still, Ordering::SeqCst);
     }
 
     /// Send an event to every open socket, such as `Spider.captchaDetected`.
@@ -434,7 +454,7 @@ async fn serve(stream: TcpStream, shared: Arc<Shared>) {
                     let replies = match serde_json::from_str::<Value>(&text) {
                         Ok(call) => {
                             record(&shared, &call);
-                            if shared.stalled.load(Ordering::SeqCst) {
+                            if shared.is_silent(&call) {
                                 Vec::new()
                             } else {
                                 tab.handle(&shared, &call)
