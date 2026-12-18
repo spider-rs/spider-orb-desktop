@@ -25,7 +25,7 @@ Sessions use credits from your Spider account. See [pricing](https://spider.clou
 | macOS 13 or later, Apple silicon | `Spider-Orb-0.1.0-arm64.dmg` |
 | macOS 13 or later, Intel | `Spider-Orb-0.1.0-x86_64.dmg` |
 | Windows 10 or later, x64 | `Spider-Orb-0.1.0-x64-setup.exe` |
-| Linux x64, any distribution with glibc 2.35 | `Spider-Orb-0.1.0-x86_64.AppImage` |
+| Linux x64, any distribution with glibc 2.35 or later | `Spider-Orb-0.1.0-x86_64.AppImage` |
 | Debian 12, Ubuntu 22.04 or later, x64 | `Spider-Orb-0.1.0-amd64.deb` |
 
 The Mac downloads are signed and notarized. The Windows installer is not signed yet, so

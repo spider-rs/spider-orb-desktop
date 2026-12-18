@@ -20,7 +20,9 @@ TOOL="${APPIMAGETOOL:?the path of appimagetool}"
 LIBS="${ORB_LIBS:?the folder of Ubuntu 22.04 libraries}"
 VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
 [ "$("$PROGRAM" --version)" = "Spider Orb $VERSION" ] || die "$PROGRAM is not version $VERSION"
-if strings "$PROGRAM" | grep -q '/home/\|/Users/'; then
+# Counted, not tested with grep -q: -q stops at the first match, strings then dies on the
+# closed pipe, and pipefail would hide the match.
+if [ "$(strings "$PROGRAM" | grep -c '/home/\|/Users/')" != 0 ]; then
   die "$PROGRAM holds a home folder path; build it with --remap-path-prefix"
 fi
 # Left for the system to clear, like any other temporary folder.

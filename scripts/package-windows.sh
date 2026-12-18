@@ -14,7 +14,9 @@ cd "$(dirname "$0")/.."
 command -v makensis >/dev/null || die "makensis is required"
 PROGRAM="${ORB_PROGRAM:?the path of the built spider-orb.exe}"
 [ -f "$PROGRAM" ] || die "there is no program at $PROGRAM"
-if strings "$PROGRAM" | grep -qi '[A-Z]:[\\/]Users[\\/]'; then
+# Counted, not tested with grep -q: -q stops at the first match, strings then dies on the
+# closed pipe, and pipefail would hide the match.
+if [ "$(strings "$PROGRAM" | grep -ci '[A-Z]:[\\/]Users[\\/]')" != 0 ]; then
   die "$PROGRAM holds a home folder path; build it with --remap-path-prefix"
 fi
 VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
