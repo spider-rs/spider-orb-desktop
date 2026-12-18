@@ -35,6 +35,10 @@ use crate::workspace::Workspace;
 const DIR_ENV: &str = "SPIDER_ORB_SHOTS";
 const SIZE_ENV: &str = "SPIDER_ORB_SHOTS_SIZE";
 const THEME_ENV: &str = "SPIDER_ORB_SHOTS_THEME";
+/// An address to load on the real service, with the key from `SPIDER_API_KEY`. The run
+/// then saves one picture, `live`, and uses credits. It is how a change to the window
+/// is checked against the service where the screen cannot be captured.
+const LIVE_ENV: &str = "SPIDER_ORB_SHOTS_LIVE";
 
 /// The page the pictured session is on.
 const HOME: &str = "https://example.com/";
@@ -285,10 +289,51 @@ fn act(
     let _ = workspace.update_in(cx, run);
 }
 
+/// One session on the real service: open the address, wait for a picture that fills
+/// the area, save it, and close the session.
+async fn live(app: WeakEntity<OrbApp>, plan: &Plan, url: &str, cx: &mut AsyncWindowContext) {
+    let Some(api_key) = std::env::var(orb_core::key::ENV)
+        .ok()
+        .and_then(|key| orb_core::key::clean(&key))
+    else {
+        return eprintln!("set {} for a live picture", orb_core::key::ENV);
+    };
+    let opened = app.update_in(cx, |app, window, cx| {
+        app.open_workspace(api_key, Source::Environment, window, cx);
+        app.workspace.clone()
+    });
+    let Ok(Some(workspace)) = opened else {
+        return eprintln!("the session view did not open");
+    };
+    act(&workspace, cx, |workspace, window, cx| {
+        workspace.open(on(url), window, cx);
+    });
+    until(
+        &workspace,
+        cx,
+        60,
+        "a live picture that fills the area",
+        filled,
+    )
+    .await;
+    shoot(plan, "live", cx).await;
+    act(&workspace, cx, |workspace, window, cx| {
+        if let Some(id) = workspace.selected {
+            workspace.remove(id, window, cx);
+        }
+    });
+    settle(cx, 1500).await;
+    workspace.read_with(cx, |workspace, _| workspace.close_all());
+    let _ = cx.update(|_, cx| cx.quit());
+}
+
 /// Walk the window through its states. Returns once every picture is saved.
 pub async fn run(app: WeakEntity<OrbApp>, plan: Plan, cx: &mut AsyncWindowContext) {
     if let Err(error) = std::fs::create_dir_all(&plan.dir) {
         return eprintln!("could not make {}: {error}", plan.dir.display());
+    }
+    if let Ok(url) = std::env::var(LIVE_ENV) {
+        return live(app, &plan, &url, cx).await;
     }
     let fixture = Fixture::start();
     fixture.set_picture(&test_card(1280, 800));

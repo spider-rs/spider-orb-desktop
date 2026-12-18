@@ -31,8 +31,8 @@ Sessions use credits from your Spider account. See [pricing](https://spider.clou
   page without selectors from you.
 - **See what happened.** The activity panel lists each load, CAPTCHA, browser switch
   and the credits used.
-- **Copy the code.** The code panel writes the current session as TypeScript, Python,
-  Rust or Go for the [spider-browser](https://github.com/spider-rs/spider-browser) SDK.
+- **Copy the code.** The code panel writes the current session as TypeScript, Python
+  or Go for the [spider-browser](https://github.com/spider-rs/spider-browser) SDK.
 - **Call it over HTTP.** Switch on the local API and any program on your computer can
   open sessions through the app.
 

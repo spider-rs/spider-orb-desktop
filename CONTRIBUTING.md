@@ -47,7 +47,9 @@ SPIDER_ORB_SHOTS=/tmp/shots target/debug/spider-orb -NSAppSleepDisabled YES
 SPIDER_ORB_SHOTS=/tmp/shots SPIDER_ORB_SHOTS_THEME=dark target/debug/spider-orb -NSAppSleepDisabled YES
 ```
 
-`SPIDER_ORB_SHOTS_SIZE=940x700` sets the window size. The pictures in `docs/` come
+`SPIDER_ORB_SHOTS_SIZE=940x700` sets the window size. To see the window on the real
+service, add `SPIDER_ORB_SHOTS_LIVE=https://example.com` and `SPIDER_API_KEY`. That run
+opens one session, saves one picture and uses credits. The pictures in `docs/` come
 from these runs at 1280x820. Never turn the feature on in a release build.
 
 ## Rules for dependencies

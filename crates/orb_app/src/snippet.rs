@@ -9,6 +9,11 @@ use orb_core::{Browser, Captcha, SessionOptions};
 /// The address a snippet loads when the session has none yet.
 const EXAMPLE: &str = "https://example.com";
 
+// The Rust snippet is written and tested, and the window does not offer it yet:
+// `SpiderBrowser::init` in spider-browser 0.4.0 waits for an answer before anything
+// reads the socket, so the snippet would time out. Add it to `SHOWN` when the crate
+// is fixed.
+#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Language {
     TypeScript,
@@ -18,6 +23,10 @@ pub enum Language {
 }
 
 impl Language {
+    /// The languages the code panel offers.
+    pub const SHOWN: [Language; 3] = [Language::TypeScript, Language::Python, Language::Go];
+
+    #[cfg_attr(not(test), allow(dead_code))]
     pub const ALL: [Language; 4] = [
         Language::TypeScript,
         Language::Python,
