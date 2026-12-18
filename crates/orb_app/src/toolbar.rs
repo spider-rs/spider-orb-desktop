@@ -9,6 +9,15 @@ use orb_core::{Command, SessionSnapshot, SessionState};
 use crate::workspace::Workspace;
 
 impl Workspace {
+    /// Hide the side panel, or bring it back. The page is resized to the room it gets.
+    pub(crate) fn toggle_panel(&mut self, cx: &mut Context<Self>) {
+        self.panel_hidden = !self.panel_hidden;
+        if !self.panel_hidden && self.tab == crate::panel::PanelTab::Activity {
+            self.log_scroll.scroll_to_bottom();
+        }
+        cx.notify();
+    }
+
     pub(crate) fn toolbar(
         &self,
         current: Option<&SessionSnapshot>,
@@ -58,6 +67,20 @@ impl Workspace {
                         .prefix(IconName::Globe),
                 ),
             )
+            .child({
+                let (icon, label) = if self.panel_hidden {
+                    (IconName::PanelRightOpen, "Show the side panel")
+                } else {
+                    (IconName::PanelRightClose, "Hide the side panel")
+                };
+                Button::new("toggle-panel")
+                    .ghost()
+                    .small()
+                    .icon(icon)
+                    .tooltip(label)
+                    .accessibility_label(label)
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_panel(cx)))
+            })
             .child(
                 Button::new("new-session")
                     .primary()

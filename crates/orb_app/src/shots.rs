@@ -401,6 +401,31 @@ pub async fn run(app: WeakEntity<OrbApp>, plan: Plan, cx: &mut AsyncWindowContex
     .await;
     shoot(&plan, "ready", cx).await;
 
+    // The side panel hidden, once the page has been resized to the room it gets.
+    act(&workspace, cx, |workspace, _, cx| {
+        workspace.toggle_panel(cx)
+    });
+    until(
+        &workspace,
+        cx,
+        20,
+        "a picture that fills the wider area",
+        filled,
+    )
+    .await;
+    shoot(&plan, "panel-hidden", cx).await;
+    act(&workspace, cx, |workspace, _, cx| {
+        workspace.toggle_panel(cx)
+    });
+    until(
+        &workspace,
+        cx,
+        20,
+        "a picture that fills the area again",
+        filled,
+    )
+    .await;
+
     // The title bar when a new version is ready, then when it has to be downloaded.
     let version = orb_update::Version([0, 3, 0]);
     for (status, state) in [

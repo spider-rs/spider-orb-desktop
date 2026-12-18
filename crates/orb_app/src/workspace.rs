@@ -64,6 +64,8 @@ pub struct Workspace {
 
     // The side panel.
     pub(crate) tab: PanelTab,
+    /// The side panel is hidden and the page has its room.
+    pub(crate) panel_hidden: bool,
     pub(crate) log_scroll: ScrollHandle,
     pub(crate) page: PagePanel,
     pub(crate) language: Language,
@@ -185,6 +187,7 @@ impl Workspace {
             size_wanted: None,
             _resize: Task::ready(()),
             tab: PanelTab::Activity,
+            panel_hidden: false,
             log_scroll: ScrollHandle::new(),
             page: PagePanel::default(),
             language: Language::TypeScript,
@@ -554,7 +557,9 @@ impl Render for Workspace {
                     .items_stretch()
                     .child(self.rail(&list, is_narrow(window), cx))
                     .child(self.viewer(current.as_ref(), cx))
-                    .child(self.panel(current.as_ref(), window, cx)),
+                    .when(!self.panel_hidden, |this| {
+                        this.child(self.panel(current.as_ref(), window, cx))
+                    }),
             )
     }
 }
