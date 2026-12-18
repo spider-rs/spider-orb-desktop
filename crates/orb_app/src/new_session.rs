@@ -131,6 +131,12 @@ impl NewSessionForm {
     }
 
     /// Put the cursor in the first field. Called when the sheet opens.
+    #[cfg(test)]
+    pub(crate) fn first_field_is_focused(&self, window: &Window, cx: &App) -> bool {
+        use gpui::Focusable as _;
+        self.url.focus_handle(cx).is_focused(window)
+    }
+
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         self.url.update(cx, |input, cx| input.focus(window, cx));
     }

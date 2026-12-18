@@ -26,9 +26,13 @@ pub fn row_title(session: &SessionSnapshot) -> String {
     if !title.is_empty() {
         return title.to_owned();
     }
-    let url = session.url.trim();
-    if !url.is_empty() && url != "about:blank" {
-        return address::host(url).to_owned();
+    // Until the first page loads, the address the session was opened on is all
+    // there is to call it by.
+    let opened_on = session.options.url.as_deref().unwrap_or_default();
+    for url in [session.url.trim(), opened_on.trim()] {
+        if !url.is_empty() && url != "about:blank" {
+            return address::host(url).to_owned();
+        }
     }
     "New session".to_owned()
 }
@@ -58,6 +62,28 @@ pub fn credits(amount: f64) -> String {
     }
 }
 
+/// The second line of a session's row: where it is in its life, and what it has
+/// used once the service has said.
+pub fn row_detail(session: &SessionSnapshot) -> String {
+    let state = state_word(&session.state);
+    match session.credits_used {
+        Some(used) if used > 0. => {
+            let unit = if used == 1. { "credit" } else { "credits" };
+            format!("{state}, {} {unit}", credits(used))
+        }
+        _ => state.to_owned(),
+    }
+}
+
+/// What the listed sessions have used between them.
+pub fn credits_used(sessions: &[SessionSnapshot]) -> f64 {
+    // Starts from zero by hand: an empty sum of floats is minus zero.
+    sessions
+        .iter()
+        .filter_map(|s| s.credits_used)
+        .fold(0., |total, used| total + used)
+}
+
 /// The credits left on the account, as the selected session last heard, else as any
 /// other session did.
 pub fn credits_left(sessions: &[SessionSnapshot], selected: Option<usize>) -> Option<f64> {
@@ -70,6 +96,11 @@ pub fn credits_left(sessions: &[SessionSnapshot], selected: Option<usize>) -> Op
 /// failure as text only, so this compares against the text of that one error.
 pub fn is_auth_failure(state: &SessionState) -> bool {
     matches!(state, SessionState::Failed(reason) if *reason == OrbError::Auth.to_string())
+}
+
+/// True when a session failed because the account has no credits left.
+pub fn is_out_of_credits(state: &SessionState) -> bool {
+    matches!(state, SessionState::Failed(reason) if *reason == OrbError::OutOfCredits.to_string())
 }
 
 /// How long after the session opened a log line was written, as `m:ss`.
@@ -160,6 +191,35 @@ pub mod tests {
         ] {
             assert_eq!(state_word(&state), word);
         }
+    }
+
+    #[test]
+    fn a_row_says_its_state_and_what_it_used() {
+        let mut session = fake(1, SessionState::Ready);
+        session.credits_used = None;
+        let ready = state_word(&SessionState::Ready);
+        assert_eq!(row_detail(&session), ready);
+        session.credits_used = Some(0.);
+        assert_eq!(row_detail(&session), ready);
+        session.credits_used = Some(1.);
+        assert_eq!(row_detail(&session), format!("{ready}, 1 credit"));
+        session.credits_used = Some(12.5);
+        assert_eq!(row_detail(&session), format!("{ready}, 12.5 credits"));
+        let mut other = fake(2, SessionState::Closed);
+        other.credits_used = Some(2.);
+        assert_eq!(credits_used(&[session, other]), 14.5);
+        assert_eq!(credits_used(&[]), 0.);
+    }
+
+    #[test]
+    fn running_out_of_credits_is_told_from_other_failures() {
+        assert!(is_out_of_credits(&SessionState::Failed(
+            OrbError::OutOfCredits.to_string()
+        )));
+        assert!(!is_out_of_credits(&SessionState::Failed(
+            OrbError::Auth.to_string()
+        )));
+        assert!(!is_out_of_credits(&SessionState::Ready));
     }
 
     #[test]

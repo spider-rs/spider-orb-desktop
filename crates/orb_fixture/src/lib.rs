@@ -141,6 +141,8 @@ pub(crate) struct Shared {
     reject_status: AtomicU16,
     close_bad_keys: AtomicBool,
     credits_used: Mutex<f64>,
+    /// A JPEG to send as the live picture in place of the built-in one, as base64.
+    picture: Mutex<Option<String>>,
 }
 
 // A test that panics while it holds one of these locks should not hide its own
@@ -161,6 +163,13 @@ impl Shared {
 
     pub(crate) fn credits_used(&self) -> f64 {
         *lock(&self.credits_used)
+    }
+
+    /// The live picture as base64: the one a test set, else the built-in JPEG.
+    pub(crate) fn picture(&self) -> String {
+        lock(&self.picture)
+            .clone()
+            .unwrap_or_else(|| JPEG_BASE64.to_string())
     }
 }
 
@@ -198,6 +207,7 @@ impl Fixture {
             reject_status: AtomicU16::new(0),
             close_bad_keys: AtomicBool::new(false),
             credits_used: Mutex::new(0.0),
+            picture: Mutex::new(None),
         });
         let (shutdown, stopped) = oneshot::channel();
         let for_thread = Arc::clone(&shared);
@@ -334,6 +344,14 @@ impl Fixture {
         self.shared.close_bad_keys.store(on, Ordering::SeqCst);
     }
 
+    /// Send this JPEG as every live picture from now on, in place of the small
+    /// built-in one. For a caller that wants to look at what a client draws.
+    pub fn set_picture(&self, jpeg: &[u8]) {
+        use base64::Engine;
+        let text = base64::engine::general_purpose::STANDARD.encode(jpeg);
+        *lock(&self.shared.picture) = Some(text);
+    }
+
     /// What `Spider.getMetering` reports from now on.
     pub fn set_credits_used(&self, credits: f64) {
         *lock(&self.shared.credits_used) = credits;
@@ -449,7 +467,7 @@ async fn serve(stream: TcpStream, shared: Arc<Shared>) {
                 Err(_) => {}
             },
             _ = wait_until(frame_due), if frame_due.is_some() => {
-                if let Some(frame) = tab.next_frame()
+                if let Some(frame) = tab.next_frame(&shared)
                     && socket.send(Message::Text(frame)).await.is_err()
                 {
                     break;

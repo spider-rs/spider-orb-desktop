@@ -46,15 +46,16 @@ pub fn start(sessions: Sessions, port: u16) -> Result<Running, String> {
 
 /// A curl call that lists the open sessions.
 pub fn curl_list(base_url: &str) -> String {
-    format!("curl -H \"Authorization: Bearer $SPIDER_ORB_TOKEN\" \\\n  {base_url}/v1/sessions")
+    format!("curl {base_url}/v1/sessions \\\n  -H \"Authorization: Bearer $SPIDER_ORB_TOKEN\"")
 }
 
 /// A curl call that opens a session on a page.
 pub fn curl_open(base_url: &str) -> String {
     format!(
-        "curl -X POST -H \"Authorization: Bearer $SPIDER_ORB_TOKEN\" \\\n  \
+        "curl -X POST {base_url}/v1/sessions \\\n  \
+         -H \"Authorization: Bearer $SPIDER_ORB_TOKEN\" \\\n  \
          -H \"Content-Type: application/json\" \\\n  \
-         -d '{{\"url\": \"https://example.com\"}}' \\\n  {base_url}/v1/sessions"
+         -d '{{\"url\": \"https://example.com\"}}'"
     )
 }
 
@@ -67,8 +68,8 @@ mod tests {
         let base = "http://127.0.0.1:7717";
         for example in [curl_list(base), curl_open(base)] {
             assert!(example.contains("$SPIDER_ORB_TOKEN"));
-            assert!(example.ends_with("http://127.0.0.1:7717/v1/sessions"));
+            assert!(example.contains(" http://127.0.0.1:7717/v1/sessions \\\n"));
         }
-        assert!(curl_open(base).contains("-d '{\"url\": \"https://example.com\"}'"));
+        assert!(curl_open(base).ends_with("-d '{\"url\": \"https://example.com\"}'"));
     }
 }
