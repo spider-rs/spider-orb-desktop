@@ -8,7 +8,12 @@
 //! once, and the futures it hands back can be awaited on any executor, so a caller
 //! needs no tokio of its own.
 
+mod actor;
+mod entry;
+mod errors;
+mod events;
 pub mod key;
+mod link;
 pub mod links;
 mod sessions;
 
@@ -32,7 +37,7 @@ impl fmt::Display for SessionId {
 }
 
 /// How [`Sessions`] reaches the service.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Config {
     /// The person's Spider API key.
     pub api_key: String,
@@ -43,6 +48,18 @@ pub struct Config {
     pub frame_interval: Duration,
     /// How many sessions may be open at once. Opening one more fails.
     pub max_sessions: usize,
+}
+
+// Written by hand so that printing a `Config` can never show the key.
+impl fmt::Debug for Config {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Config")
+            .field("api_key", &"***")
+            .field("server_url", &self.server_url)
+            .field("frame_interval", &self.frame_interval)
+            .field("max_sessions", &self.max_sessions)
+            .finish()
+    }
 }
 
 impl Config {
@@ -186,6 +203,8 @@ pub struct SessionSnapshot {
     /// Credits left on the account, as last reported.
     pub credits_left: Option<f64>,
     pub options: SessionOptions,
+    /// Written out as seconds since 1970.
+    #[serde(serialize_with = "unix_seconds")]
     pub opened_at: SystemTime,
     /// Whether live pictures are being taken.
     pub live: bool,
@@ -210,6 +229,7 @@ pub enum LogKind {
 /// One line in a session's log.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct LogEntry {
+    #[serde(serialize_with = "unix_seconds")]
     pub at: SystemTime,
     pub kind: LogKind,
     pub text: String,
@@ -245,16 +265,31 @@ pub enum Command {
     Forward,
     Reload,
     /// Positions are in the remote page's CSS pixels.
-    Click { x: f64, y: f64 },
-    DoubleClick { x: f64, y: f64 },
-    Hover { x: f64, y: f64 },
+    Click {
+        x: f64,
+        y: f64,
+    },
+    DoubleClick {
+        x: f64,
+        y: f64,
+    },
+    Hover {
+        x: f64,
+        y: f64,
+    },
     /// Type text into whatever has focus.
     Type(String),
     /// Press one key by its DOM name: `Enter`, `Tab`, `Backspace`, `ArrowDown`.
     Key(String),
     /// Scroll the page by this many CSS pixels.
-    Scroll { dx: f64, dy: f64 },
-    Resize { width: u32, height: u32 },
+    Scroll {
+        dx: f64,
+        dy: f64,
+    },
+    Resize {
+        width: u32,
+        height: u32,
+    },
     /// Start or stop live pictures. The window stops them when it is hidden.
     SetLive(bool),
     Close,
@@ -318,4 +353,12 @@ pub enum OrbError {
     TooMany(usize),
     #[error("{0}")]
     Other(String),
+}
+
+fn unix_seconds<S: serde::Serializer>(time: &SystemTime, to: S) -> Result<S::Ok, S::Error> {
+    let seconds = time
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|since| since.as_secs())
+        .unwrap_or(0);
+    to.serialize_u64(seconds)
 }

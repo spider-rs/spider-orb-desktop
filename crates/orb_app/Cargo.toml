@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 license.workspace = true
+repository.workspace = true
 
 [[bin]]
 name = "spider-orb"
@@ -18,6 +19,14 @@ gpui.workspace = true
 gpui_platform.workspace = true
 gpui-component.workspace = true
 gpui-kit-assets.workspace = true
+# Only for the `shots` feature.
+orb_fixture = { workspace = true, optional = true }
+image = { workspace = true, optional = true }
+rust-embed = { workspace = true, optional = true }
+
+[features]
+# Lets the window save pictures of itself for design review. Never on in a release.
+shots = ["gpui/test-support", "gpui_platform/test-support", "dep:orb_fixture", "dep:image", "dep:rust-embed"]
 
 [dev-dependencies]
 orb_fixture.workspace = true

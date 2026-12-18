@@ -1,9 +1,111 @@
 # Spider Orb
 
-A desktop app for [Spider](https://spider.cloud)'s remote browser. Open a session,
-watch the page, and drive it from the window or from your own code.
+A desktop app for [Spider](https://spider.cloud)'s remote browser. Open a session on
+a cloud browser, watch the page as it loads, click and type in it, and take the same
+session into your own code.
 
-This repo is being set up. The full guide lands with the first release.
+The browser runs on Spider. This app is the window onto it, and all of its source is
+in this repo.
+
+![The session view](docs/session.png)
+
+## Get started
+
+1. [Make a Spider account](https://spider.cloud/register/) and copy your API key from
+   [spider.cloud/api-keys](https://spider.cloud/api-keys).
+2. Download Spider Orb from [Releases](https://github.com/spider-rs/spider-orb-desktop/releases),
+   or build it yourself as shown below.
+3. Open the app and paste the key. It goes into your system keychain.
+4. Type an address and press Enter.
+
+Sessions use credits from your Spider account. See [pricing](https://spider.cloud/pricing).
+
+## What you can do
+
+- **Watch and drive a page.** The picture in the window is the remote page. Clicks,
+  typing and scrolling go to the remote browser.
+- **Run several sessions.** Each one has its own browser, and you choose the browser,
+  the country and how CAPTCHAs are handled.
+- **Read the page.** Get the rendered HTML or a screenshot. With an AI Studio plan on
+  your Spider account, the app can also ask Spider to read structured data off the
+  page without selectors from you.
+- **See what happened.** The activity panel lists each load, CAPTCHA, browser switch
+  and the credits used.
+- **Copy the code.** The code panel writes the current session as TypeScript, Python,
+  Rust or Go for the [spider-browser](https://github.com/spider-rs/spider-browser) SDK.
+- **Call it over HTTP.** Switch on the local API and any program on your computer can
+  open sessions through the app.
+
+## The local API
+
+The local API is off until you switch it on in the app. It listens on `127.0.0.1`
+only, and every request needs the token the app shows.
+
+```bash
+export ORB=http://127.0.0.1:7717
+export ORB_TOKEN=paste-the-token-from-the-app
+
+# Open a session
+curl -s -X POST $ORB/v1/sessions \
+  -H "Authorization: Bearer $ORB_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"url": "https://example.com"}'
+
+# Read a page in one call
+curl -s -X POST $ORB/v1/scrape \
+  -H "Authorization: Bearer $ORB_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"url": "https://example.com"}'
+
+# Take a screenshot
+curl -s -X POST $ORB/v1/screenshot \
+  -H "Authorization: Bearer $ORB_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"url": "https://example.com"}' -o page.png
+```
+
+| Route | What it does |
+|---|---|
+| `POST /v1/sessions` | Open a session and wait until it is ready |
+| `GET /v1/sessions` | List sessions |
+| `GET /v1/sessions/{id}` | Read one session |
+| `DELETE /v1/sessions/{id}` | Close a session |
+| `POST /v1/sessions/{id}/navigate` | Load an address in a session |
+| `POST /v1/scrape` | Open, load, return the HTML, close |
+| `POST /v1/screenshot` | Open, load, return a PNG, close |
+
+### Without the window
+
+On a server, or in a script, run the same API with no window. It reads the key from
+`SPIDER_API_KEY`, then prints the address and the token.
+
+```bash
+SPIDER_API_KEY=your-key cargo run --release -p orb_api --example serve -- 7717
+```
+
+## Build from source
+
+You need Rust. `rustup` reads `rust-toolchain.toml` and installs the right version.
+
+```bash
+git clone https://github.com/spider-rs/spider-orb-desktop
+cd spider-orb-desktop
+cargo run --release -p orb_app
+```
+
+macOS 13 or later is the tested system. The code builds for Windows and Linux too,
+and packaged builds for those come later.
+
+## Your key and your data
+
+The app stores your key in the system keychain and sends it only to Spider when it
+opens a session. It collects no analytics. [SECURITY.md](SECURITY.md) has the details
+and says how to report a problem.
+
+## Contributing
+
+[CONTRIBUTING.md](CONTRIBUTING.md) explains how the code is split and what to run
+before a pull request.
 
 ## License
 

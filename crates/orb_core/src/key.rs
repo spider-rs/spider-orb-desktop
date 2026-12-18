@@ -22,21 +22,221 @@ pub enum Source {
 
 /// The key to use, and where it came from. `None` when the person has not given one.
 pub fn load() -> Option<(String, Source)> {
-    todo!()
+    load_from(std::env::var(ENV).ok(), &Keychain)
 }
 
 /// Tidy what a person pasted: trim it, and drop a leading `Bearer `. `None` when
 /// nothing usable is left.
-pub fn clean(_pasted: &str) -> Option<String> {
-    todo!()
+pub fn clean(pasted: &str) -> Option<String> {
+    let mut key = pasted.trim();
+    // Keys are often copied out of a header or a quoted example.
+    if key.len() >= 2 {
+        for quote in ['"', '\'', '`'] {
+            if key.starts_with(quote) && key.ends_with(quote) {
+                key = key[1..key.len() - 1].trim();
+            }
+        }
+    }
+    if let Some(prefix) = key.get(..7)
+        && prefix.eq_ignore_ascii_case("bearer ")
+    {
+        key = key[7..].trim();
+    }
+    // A key is one word. Anything with a gap or a control character in it is a
+    // sentence or a broken paste, and sending it would only fail later.
+    if key.is_empty()
+        || key.eq_ignore_ascii_case("bearer")
+        || key.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return None;
+    }
+    Some(key.to_string())
 }
 
 /// Store the key in the keychain, replacing any that is there.
-pub fn save(_key: &str) -> Result<(), OrbError> {
-    todo!()
+pub fn save(key: &str) -> Result<(), OrbError> {
+    save_to(&Keychain, key)
 }
 
 /// Remove the stored key. Not an error when there is none.
 pub fn clear() -> Result<(), OrbError> {
-    todo!()
+    clear_from(&Keychain)
+}
+
+/// A place a key can be kept. The real one is the system keychain; tests use one in
+/// memory so that they never touch a person's stored key.
+trait Store {
+    /// The stored key, or `None` when there is none.
+    fn get(&self) -> Result<Option<String>, String>;
+    fn set(&self, key: &str) -> Result<(), String>;
+    /// Removing a key that is not there succeeds.
+    fn delete(&self) -> Result<(), String>;
+}
+
+/// Keychain Services on macOS, the Credential Manager on Windows and the Secret
+/// Service on Linux, as `keyring` picks them.
+struct Keychain;
+
+impl Keychain {
+    fn entry() -> Result<keyring::Entry, String> {
+        keyring::Entry::new(SERVICE, ACCOUNT).map_err(|error| error.to_string())
+    }
+}
+
+impl Store for Keychain {
+    fn get(&self) -> Result<Option<String>, String> {
+        match Self::entry()?.get_password() {
+            Ok(key) => Ok(Some(key)),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
+    fn set(&self, key: &str) -> Result<(), String> {
+        Self::entry()?
+            .set_password(key)
+            .map_err(|error| error.to_string())
+    }
+
+    fn delete(&self) -> Result<(), String> {
+        match Self::entry()?.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+}
+
+fn load_from(environment: Option<String>, store: &dyn Store) -> Option<(String, Source)> {
+    if let Some(key) = environment.as_deref().and_then(clean) {
+        return Some((key, Source::Environment));
+    }
+    // A keychain that cannot be read is the same to the person as an empty one:
+    // the app asks for the key.
+    let stored = store.get().ok().flatten()?;
+    clean(&stored).map(|key| (key, Source::Keychain))
+}
+
+fn save_to(store: &dyn Store, key: &str) -> Result<(), OrbError> {
+    let key = clean(key).ok_or_else(|| {
+        OrbError::Other("That does not look like an API key. Paste the key on its own.".into())
+    })?;
+    store.set(&key).map_err(|error| {
+        OrbError::Other(format!(
+            "Could not save the key to the system keychain: {error}"
+        ))
+    })
+}
+
+fn clear_from(store: &dyn Store) -> Result<(), OrbError> {
+    store.delete().map_err(|error| {
+        OrbError::Other(format!(
+            "Could not remove the key from the system keychain: {error}"
+        ))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use arc_swap::ArcSwapOption;
+    use std::sync::Arc;
+
+    #[derive(Default)]
+    struct Memory {
+        key: ArcSwapOption<String>,
+        broken: bool,
+    }
+
+    impl Store for Memory {
+        fn get(&self) -> Result<Option<String>, String> {
+            if self.broken {
+                return Err("the keychain is locked".into());
+            }
+            Ok(self.key.load_full().map(|key| String::clone(&key)))
+        }
+
+        fn set(&self, key: &str) -> Result<(), String> {
+            if self.broken {
+                return Err("the keychain is locked".into());
+            }
+            self.key.store(Some(Arc::new(key.to_string())));
+            Ok(())
+        }
+
+        fn delete(&self) -> Result<(), String> {
+            if self.broken {
+                return Err("the keychain is locked".into());
+            }
+            self.key.store(None);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn clean_tidies_a_paste() {
+        assert_eq!(clean("  sk-abc  ").as_deref(), Some("sk-abc"));
+        assert_eq!(clean("Bearer sk-abc").as_deref(), Some("sk-abc"));
+        assert_eq!(clean("bearer   sk-abc\n").as_deref(), Some("sk-abc"));
+        assert_eq!(clean("\"sk-abc\"").as_deref(), Some("sk-abc"));
+        assert_eq!(clean(""), None);
+        assert_eq!(clean("   "), None);
+        assert_eq!(clean("Bearer "), None);
+        assert_eq!(clean("my key is sk-abc"), None);
+    }
+
+    #[test]
+    fn the_environment_wins_over_the_keychain() {
+        let store = Memory::default();
+        save_to(&store, "sk-stored").unwrap();
+        assert_eq!(
+            load_from(Some("sk-env".into()), &store),
+            Some(("sk-env".into(), Source::Environment))
+        );
+        assert_eq!(
+            load_from(None, &store),
+            Some(("sk-stored".into(), Source::Keychain))
+        );
+        // An empty variable is the same as none.
+        assert_eq!(
+            load_from(Some("  ".into()), &store),
+            Some(("sk-stored".into(), Source::Keychain))
+        );
+    }
+
+    #[test]
+    fn nothing_stored_is_no_key() {
+        assert_eq!(load_from(None, &Memory::default()), None);
+    }
+
+    #[test]
+    fn save_replaces_and_clear_removes() {
+        let store = Memory::default();
+        save_to(&store, " Bearer sk-one ").unwrap();
+        assert_eq!(store.get().unwrap().as_deref(), Some("sk-one"));
+        save_to(&store, "sk-two").unwrap();
+        assert_eq!(store.get().unwrap().as_deref(), Some("sk-two"));
+        clear_from(&store).unwrap();
+        assert_eq!(load_from(None, &store), None);
+        // Clearing again is not an error.
+        clear_from(&store).unwrap();
+    }
+
+    #[test]
+    fn an_unusable_key_is_not_saved() {
+        let store = Memory::default();
+        assert!(save_to(&store, "   ").is_err());
+        assert_eq!(store.get().unwrap(), None);
+    }
+
+    #[test]
+    fn a_broken_keychain_fails_without_showing_the_key() {
+        let store = Memory {
+            broken: true,
+            ..Memory::default()
+        };
+        let error = save_to(&store, "sk-secret").unwrap_err();
+        assert!(!error.to_string().contains("sk-secret"));
+        assert!(clear_from(&store).is_err());
+        assert_eq!(load_from(None, &store), None);
+    }
 }
