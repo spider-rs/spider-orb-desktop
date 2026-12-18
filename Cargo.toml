@@ -26,6 +26,9 @@ anyhow = "1"
 base64 = "0.22"
 url = "2"
 keyring = "4"
+arc-swap = "1"
+dashmap = "6"
+getrandom = "0.3"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 gpui = "=0.3.0"
 gpui_platform = { version = "=0.3.0", features = ["font-kit", "runtime_shaders", "wayland", "x11"] }
