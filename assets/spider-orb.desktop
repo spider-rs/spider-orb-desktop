@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Spider Orb
+Comment=A window on Spider's remote browser
+Exec=spider-orb
+Icon=spider-orb
+Categories=Development;
+Terminal=false
