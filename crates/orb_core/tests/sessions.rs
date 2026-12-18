@@ -317,10 +317,10 @@ fn without_a_screencast_pictures_come_from_screenshots() {
     let frame = sessions.frame(id).unwrap();
     assert_eq!(frame.format, FrameFormat::Jpeg);
     assert_eq!((frame.width, frame.height), (1280, 800));
-    assert_eq!(
-        last_call(&fixture, "Page.captureScreenshot")["format"],
-        "jpeg"
-    );
+    let asked = last_call(&fixture, "Page.captureScreenshot");
+    assert_eq!(asked["format"], "jpeg");
+    // Only what is scrolled into view. The whole page would not match the clicks.
+    assert_eq!(asked["captureBeyondViewport"], false);
 
     sessions.send(id, Command::SetLive(false));
     until("the snapshot to say so", || !sessions.get(id).unwrap().live);

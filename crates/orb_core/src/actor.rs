@@ -531,6 +531,7 @@ impl Conn {
                 entry.load_failure.store(Some(Arc::new(error)));
             }
         }
+        self.await_screencast();
         entry.update(|snapshot| snapshot.state = SessionState::Ready);
         Ok(())
     }
@@ -558,8 +559,16 @@ impl Conn {
             }
         }
         self.read_page().await;
+        self.await_screencast();
         self.entry
             .update(|snapshot| snapshot.state = SessionState::Ready);
+    }
+
+    /// Give the screencast its full grace from now. A page that is still loading has
+    /// nothing to show, and that says nothing about whether the browser can do it.
+    fn await_screencast(&self) {
+        self.screencast_started
+            .store(self.born.elapsed().as_millis() as u64, Ordering::Release);
     }
 
     /// A click or a key can start a load. The timer re-reads the page for the next
@@ -609,8 +618,7 @@ impl Conn {
         }
         let (width, height) = entry.viewport();
         entry.screencast_seen.store(false, Ordering::Release);
-        self.screencast_started
-            .store(self.born.elapsed().as_millis() as u64, Ordering::Release);
+        self.await_screencast();
         // Set before the call, because the first picture can beat the answer.
         entry.set_pictures(Pictures::Screencast);
         let started = self
@@ -696,6 +704,7 @@ impl Conn {
 
         let started = Duration::from_millis(self.screencast_started.load(Ordering::Acquire));
         if entry.live()
+            && entry.state() == SessionState::Ready
             && entry.pictures() == Pictures::Screencast
             && !entry.screencast_seen.load(Ordering::Acquire)
             && self.born.elapsed().saturating_sub(started) > SCREENCAST_GRACE
