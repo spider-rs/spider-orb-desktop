@@ -20,6 +20,18 @@ in this repo.
 
 Sessions use credits from your Spider account. See [pricing](https://spider.cloud/pricing).
 
+| System | File |
+|---|---|
+| macOS 13 or later, Apple silicon | `Spider-Orb-0.1.0-arm64.dmg` |
+| macOS 13 or later, Intel | `Spider-Orb-0.1.0-x86_64.dmg` |
+| Windows 10 or later, x64 | `Spider-Orb-0.1.0-x64-setup.exe` |
+| Linux x64, any distribution with glibc 2.35 | `Spider-Orb-0.1.0-x86_64.AppImage` |
+| Debian 12, Ubuntu 22.04 or later, x64 | `Spider-Orb-0.1.0-amd64.deb` |
+
+The Mac downloads are signed and notarized. The Windows installer is not signed yet, so
+Windows may ask before it runs. Linux needs a Vulkan graphics driver, and a Secret
+Service such as GNOME Keyring to keep your key.
+
 ## What you can do
 
 - **Watch and drive a page.** The picture in the window is the remote page. Clicks,
@@ -93,8 +105,8 @@ cd spider-orb-desktop
 cargo run --release -p orb_app
 ```
 
-macOS 13 or later is the tested system. The code builds for Windows and Linux too,
-and packaged builds for those come later.
+`scripts/` holds the program that packages each system: `release-macos.sh`,
+`package-windows.sh` and `package-linux.sh`. The top of each says how to build for it.
 
 ## Your key and your data
 

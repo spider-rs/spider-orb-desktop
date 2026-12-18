@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 # Package a built x86_64 Linux program as a .deb and an AppImage, and leave both in dist/.
 #
-#   ORB_PROGRAM=path/to/spider-orb APPIMAGETOOL=path/to/appimagetool scripts/package-linux.sh
+#   ORB_PROGRAM=path/to/spider-orb ORB_LIBS=path/to/lib APPIMAGETOOL=path/to/appimagetool \
+#     scripts/package-linux.sh
+#
+# ORB_LIBS is a folder with the Ubuntu 22.04 copies of the libraries the AppImage carries.
+# Copies from a newer system ask for a newer glibc than the program does.
 #
 # Build the program against an old glibc, so it runs on more than the newest systems:
 #   RUSTFLAGS="--remap-path-prefix=$HOME=/build" \
@@ -13,6 +17,7 @@ cd "$(dirname "$0")/.."
 command -v dpkg-deb >/dev/null || die "dpkg-deb is required"
 PROGRAM="${ORB_PROGRAM:?the path of the built spider-orb}"
 TOOL="${APPIMAGETOOL:?the path of appimagetool}"
+LIBS="${ORB_LIBS:?the folder of Ubuntu 22.04 libraries}"
 VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
 [ "$("$PROGRAM" --version)" = "Spider Orb $VERSION" ] || die "$PROGRAM is not version $VERSION"
 if strings "$PROGRAM" | grep -q '/home/\|/Users/'; then
@@ -40,7 +45,7 @@ Maintainer: Spider <support@spider.cloud>
 Section: devel
 Priority: optional
 Homepage: https://spider.cloud/browser
-Depends: libc6 (>= 2.35), libxkbcommon0, libxkbcommon-x11-0, libxcb1, libwayland-client0, libfontconfig1, libvulkan1
+Depends: libc6 (>= 2.35), libxkbcommon0, libxkbcommon-x11-0, libxcb1, libwayland-client0, libfontconfig1, libssl3, libvulkan1
 Recommends: mesa-vulkan-drivers, gnome-keyring
 Description: A window on Spider's remote browser
  Open sessions on a cloud browser, watch the page and drive it.
@@ -52,18 +57,22 @@ dpkg-deb --root-owner-group --build "$DEB" "dist/Spider-Orb-$VERSION-amd64.deb" 
 DIR="$WORK/AppDir"
 layout "$DIR"
 mkdir -p "$DIR/usr/lib"
-for lib in libxkbcommon.so.0 libxkbcommon-x11.so.0 libxcb-xkb.so.1; do
-  from="$(ldconfig -p | awk -v l="$lib" '$1 == l && /x86-64/ {print $NF; exit}')"
-  [ -n "$from" ] || die "$lib is not on this machine"
-  cp -L "$from" "$DIR/usr/lib/"
+for lib in libxkbcommon.so.0 libxkbcommon-x11.so.0 libxcb-xkb.so.1 libssl.so.3 libcrypto.so.3; do
+  [ -f "$LIBS/$lib" ] || die "$lib is not in $LIBS"
+  cp -L "$LIBS/$lib" "$DIR/usr/lib/"
 done
 cp assets/spider-orb.desktop assets/icon.svg "$DIR/"
 mv "$DIR/icon.svg" "$DIR/spider-orb.svg"
 cat > "$DIR/AppRun" <<'RUN'
 #!/bin/sh
 here="$(dirname "$(readlink -f "$0")")"
-# The system's own libraries win. These are the fallback.
-export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:+$LD_LIBRARY_PATH:}$here/usr/lib"
+# A library the system has wins. The copies here are only for the ones it lacks.
+known="$(PATH="$PATH:/sbin:/usr/sbin" ldconfig -p 2>/dev/null)"
+for lib in "$here"/usr/lib/*; do
+  name="${lib##*/}"
+  case "$known" in *"$name "*) ;; *) missing=1 ;; esac
+done
+[ -z "${missing:-}" ] || export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:+$LD_LIBRARY_PATH:}$here/usr/lib"
 exec "$here/usr/bin/spider-orb" "$@"
 RUN
 chmod +x "$DIR/AppRun"
