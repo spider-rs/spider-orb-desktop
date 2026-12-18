@@ -26,6 +26,12 @@ allow = [
   "MPL-2.0",
 ]
 
+[advisories]
+# A vulnerability anywhere in the tree fails the check. A crate that is only marked
+# as unmaintained fails it when this workspace depends on it directly; the ones
+# deeper in the tree come with the window toolkit and the keychain crate.
+unmaintained = "workspace"
+
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
