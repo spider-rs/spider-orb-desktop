@@ -31,6 +31,7 @@ layout() {
   install -Dm755 "$PROGRAM" "$1/usr/bin/spider-orb"
   install -Dm644 assets/spider-orb.desktop "$1/usr/share/applications/spider-orb.desktop"
   install -Dm644 assets/icon.svg "$1/usr/share/icons/hicolor/scalable/apps/spider-orb.svg"
+  install -Dm644 assets/icon.png "$1/usr/share/icons/hicolor/256x256/apps/spider-orb.png"
   install -Dm644 LICENSE "$1/usr/share/doc/spider-orb/copyright"
 }
 
@@ -61,8 +62,8 @@ for lib in libxkbcommon.so.0 libxkbcommon-x11.so.0 libxcb-xkb.so.1 libssl.so.3 l
   [ -f "$LIBS/$lib" ] || die "$lib is not in $LIBS"
   cp -L "$LIBS/$lib" "$DIR/usr/lib/"
 done
-cp assets/spider-orb.desktop assets/icon.svg "$DIR/"
-mv "$DIR/icon.svg" "$DIR/spider-orb.svg"
+cp assets/spider-orb.desktop "$DIR/"
+cp assets/icon.png "$DIR/spider-orb.png"
 cat > "$DIR/AppRun" <<'RUN'
 #!/bin/sh
 here="$(dirname "$(readlink -f "$0")")"
