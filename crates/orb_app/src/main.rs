@@ -23,7 +23,7 @@ use gpui::{
     WindowBounds, WindowOptions, actions, px, size,
 };
 use gpui_component::{Root, TitleBar};
-use orb_core::key;
+use orb_core::{key, server};
 
 use crate::app::{Launch, OrbApp};
 use crate::words::APP_NAME;
@@ -42,24 +42,12 @@ actions!(
     ]
 );
 
-/// For tests: the WebSocket address of a stand-in for the browser service, such as
-/// the one `orb_fixture` serves. When it is unset or empty the app talks to the
-/// public service, which is what a person wants.
-const SERVER_ENV: &str = "SPIDER_ORB_SERVER";
-
 const HELP: &str = "\
 Spider Orb opens a window on Spider's remote browser.
 
 Usage: spider-orb [--version] [--help]
 
 The API key is read from SPIDER_API_KEY, else from the system keychain.";
-
-/// The value of `SPIDER_ORB_SERVER` as a server address, when it holds one.
-fn server_url(value: Option<String>) -> Option<String> {
-    let value = value?;
-    let value = value.trim();
-    (!value.is_empty()).then(|| value.to_owned())
-}
 
 fn menus() -> Vec<Menu> {
     vec![
@@ -177,16 +165,22 @@ fn main() {
             server_url: None,
             shots: Some(plan),
         },
-        None => Launch {
-            key: key::load(),
-            server_url: server_url(std::env::var(SERVER_ENV).ok()),
-            shots: None,
-        },
+        None => {
+            let key = key::load();
+            Launch {
+                server_url: server::from_env(key.as_ref().map(|(_, source)| *source)),
+                key,
+                shots: None,
+            }
+        }
     };
     #[cfg(not(feature = "shots"))]
-    let launch = Launch {
-        key: key::load(),
-        server_url: server_url(std::env::var(SERVER_ENV).ok()),
+    let launch = {
+        let key = key::load();
+        Launch {
+            server_url: server::from_env(key.as_ref().map(|(_, source)| *source)),
+            key,
+        }
     };
     gpui_platform::application()
         .with_assets(gpui_kit_assets::Assets)
@@ -210,16 +204,6 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_test_server_is_used_only_when_it_is_named() {
-        assert_eq!(server_url(None), None);
-        assert_eq!(server_url(Some("  ".into())), None);
-        assert_eq!(
-            server_url(Some(" ws://127.0.0.1:9000 ".into())).as_deref(),
-            Some("ws://127.0.0.1:9000")
-        );
-    }
 
     #[test]
     fn the_menus_are_the_app_s_file_and_view() {

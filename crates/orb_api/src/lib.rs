@@ -25,7 +25,7 @@ use std::future::Future;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::thread;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use axum::Router;
 use axum::body::Bytes;
@@ -35,16 +35,25 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+use hyper_util::rt::{TokioIo, TokioTimer};
+use hyper_util::service::TowerToHyperService;
 use orb_core::{
-    Command, LogKind, OrbError, Reply, Request, SessionId, SessionOptions, SessionSnapshot,
-    Sessions,
+    Command, OrbError, Reply, Request, SessionId, SessionOptions, SessionSnapshot, Sessions,
 };
 use serde_json::{Value, json};
-use tokio::sync::oneshot;
+use tokio::sync::{Semaphore, oneshot};
+use tokio::task::JoinSet;
 
 /// How long one call may take from start to finish. Opening a session and loading a
 /// slow page both fit well inside it.
 const CALL_TIMEOUT: Duration = Duration::from_secs(120);
+/// How many connections may be open at once. More wait their turn. Any program on this
+/// computer can connect, with or without the token, and each connection takes one of
+/// the app's file handles, of which macOS gives an app 256.
+const MAX_CONNECTIONS: usize = 32;
+/// How long a connection may take to send a request's headers, and how long it may sit
+/// idle between requests.
+const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The API while it runs. It stops when this is dropped.
 pub struct Running {
@@ -137,7 +146,7 @@ pub fn serve(sessions: Sessions, port: u16) -> std::io::Result<Running> {
                 // Leaving this block drops the runtime, which ends every call in
                 // flight. A quitting app should not wait on a slow page.
                 tokio::select! {
-                    _ = axum::serve(listener, router(state)) => {}
+                    _ = accept(listener, router(state)) => {}
                     _ = stopped => {}
                 }
             });
@@ -148,6 +157,36 @@ pub fn serve(sessions: Sessions, port: u16) -> std::io::Result<Running> {
         stop: Some(stop),
         thread: Some(thread),
     })
+}
+
+/// Answer connections until dropped, which cuts every one of them.
+async fn accept(listener: tokio::net::TcpListener, router: Router) {
+    let free = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+    let mut open = JoinSet::new();
+    loop {
+        let Ok(place) = Arc::clone(&free).acquire_owned().await else {
+            return;
+        };
+        // Forget the connections that have ended.
+        while open.try_join_next().is_some() {}
+        let stream = match listener.accept().await {
+            Ok((stream, _)) => stream,
+            Err(_) => {
+                // The caller hung up, or the app is out of file handles for now.
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            }
+        };
+        let service = TowerToHyperService::new(router.clone());
+        open.spawn(async move {
+            let _ = hyper::server::conn::http1::Builder::new()
+                .timer(TokioTimer::new())
+                .header_read_timeout(HEADER_TIMEOUT)
+                .serve_connection(TokioIo::new(stream), service)
+                .await;
+            drop(place);
+        });
+    }
 }
 
 /// 32 bytes from the system's random source, as 64 hex digits.
@@ -329,24 +368,12 @@ async fn within<T>(work: impl Future<Output = Result<T, OrbError>>) -> Result<T,
     }
 }
 
-/// A failed command leaves an `Error` line in the session's log and nothing else.
-/// This finds one written since `since`, so a call can answer with what went wrong.
-fn error_since(sessions: &Sessions, id: SessionId, since: SystemTime) -> Option<Failure> {
+/// What went wrong when the session last loaded an address. Other trouble in the
+/// session, such as a click from the window that failed, is not this call's.
+fn loaded(sessions: &Sessions, id: SessionId) -> Result<(), Failure> {
     sessions
-        .log(id)
-        .into_iter()
-        .rev()
-        .take_while(|line| line.at >= since)
-        .find(|line| line.kind == LogKind::Error)
-        .map(|line| {
-            let timed_out = line.text == OrbError::Timeout.to_string();
-            let status = if timed_out {
-                StatusCode::GATEWAY_TIMEOUT
-            } else {
-                StatusCode::BAD_GATEWAY
-            };
-            Failure(status, line.text)
-        })
+        .load_failure(id)
+        .map_or(Ok(()), |error| Err(error.into()))
 }
 
 /// A session one call opens for itself. It is closed and forgotten when the call
@@ -354,32 +381,40 @@ fn error_since(sessions: &Sessions, id: SessionId, since: SystemTime) -> Option<
 struct Temporary {
     sessions: Sessions,
     id: SessionId,
+    kept: bool,
 }
 
 impl Drop for Temporary {
     fn drop(&mut self) {
+        if self.kept {
+            return;
+        }
         self.sessions.remove(self.id);
     }
 }
 
 impl Temporary {
+    fn open(sessions: &Sessions, options: SessionOptions) -> Result<Self, Failure> {
+        Ok(Self {
+            id: open(sessions, options)?,
+            sessions: sessions.clone(),
+            kept: false,
+        })
+    }
+
+    /// Leave the session open after the call.
+    fn keep(mut self) {
+        self.kept = true;
+    }
+
     /// Open a session on `url` with no live pictures, and wait for the page.
     async fn load(sessions: &Sessions, body: Value) -> Result<Self, Failure> {
         let url = url_of(&body)?;
         let mut options = options(body)?;
         options.url = Some(url);
-        let since = SystemTime::now();
-        let id = open(sessions, options)?;
-        let session = Self {
-            sessions: sessions.clone(),
-            id,
-        };
-        // Nobody watches this session, so it takes no pictures.
-        sessions.send(id, Command::SetLive(false));
-        within(sessions.ready(id)).await?;
-        if let Some(failure) = error_since(sessions, id, since) {
-            return Err(failure);
-        }
+        let session = Self::open(sessions, options)?;
+        within(sessions.ready(session.id)).await?;
+        loaded(sessions, session.id)?;
         Ok(session)
     }
 
@@ -390,23 +425,13 @@ impl Temporary {
 
 async fn open_session(State(shared): App, bytes: Bytes) -> Result<Response, Failure> {
     let options = options(body(&bytes)?)?;
-    let since = SystemTime::now();
-    let id = open(&shared.sessions, options)?;
-    match within(shared.sessions.ready(id)).await {
-        Ok(snapshot) => {
-            // An error answer carries no session id, so a session whose first
-            // page did not load would be left open with nobody able to use it.
-            if let Some(failure) = error_since(&shared.sessions, id, since) {
-                shared.sessions.remove(id);
-                return Err(failure);
-            }
-            Ok((StatusCode::CREATED, axum::Json(snapshot)).into_response())
-        }
-        Err(failure) => {
-            shared.sessions.remove(id);
-            Err(failure)
-        }
-    }
+    // Until the caller has its answer nobody knows the session's id, so it is closed
+    // if the page does not load, the caller hangs up or the API is switched off.
+    let session = Temporary::open(&shared.sessions, options)?;
+    let snapshot = within(shared.sessions.ready(session.id)).await?;
+    loaded(&shared.sessions, session.id)?;
+    session.keep();
+    Ok((StatusCode::CREATED, axum::Json(snapshot)).into_response())
 }
 
 async fn list_sessions(State(shared): App) -> axum::Json<Vec<SessionSnapshot>> {
@@ -442,14 +467,11 @@ async fn navigate(
     let id = session_id(&id)?;
     let url = url_of(&body(&bytes)?)?;
     let sessions = &shared.sessions;
-    let since = SystemTime::now();
     sessions.send(id, Command::Navigate(url));
     // Commands and requests of a session run in order, so the answer to this
     // request arrives only after the page has loaded. The HTML itself is not used.
     within(sessions.request(id, Request::Html)).await?;
-    if let Some(failure) = error_since(sessions, id, since) {
-        return Err(failure);
-    }
+    loaded(sessions, id)?;
     sessions
         .get(id)
         .map(axum::Json)

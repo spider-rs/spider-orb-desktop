@@ -125,6 +125,9 @@ impl OrbApp {
             window,
             |this, _, event: &StartEvent, window, cx| match event {
                 StartEvent::Ready(key) => {
+                    // A key typed here is the person's own, and never goes to a
+                    // stand-in for the service.
+                    this.server_url = None;
                     this.open_workspace(key.clone(), Source::Keychain, window, cx);
                 }
                 StartEvent::Cancelled => {

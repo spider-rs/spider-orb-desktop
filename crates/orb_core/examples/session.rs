@@ -2,29 +2,43 @@
 //!
 //!   SPIDER_API_KEY=... cargo run -p orb_core --example session -- https://example.com
 //!
+//! A browser may follow the address: `auto`, `chrome` or `firefox`.
+//!
 //! This calls the real service and uses credits. It is the quickest way to see a
 //! session work from end to end, and to check a change against the service.
 
 use std::time::{Duration, Instant};
 
-use orb_core::{Command, Config, Reply, Request, SessionOptions, Sessions, Update, key};
+use orb_core::{
+    Browser, Command, Config, Reply, Request, SessionOptions, Sessions, Update, key, server,
+};
 
 fn main() {
     let url = std::env::args()
         .nth(1)
         .unwrap_or_else(|| "https://example.com".to_owned());
-    let Some((api_key, _)) = key::load() else {
+    let browser = match std::env::args().nth(2).as_deref() {
+        None | Some("auto") => Browser::Auto,
+        Some("chrome") => Browser::Chrome,
+        Some("firefox") => Browser::Firefox,
+        Some(other) => {
+            eprintln!("There is no browser named {other}.");
+            std::process::exit(2);
+        }
+    };
+    let Some((api_key, source)) = key::load() else {
         eprintln!("Set {} or save a key in the app first.", key::ENV);
         std::process::exit(2);
     };
     let mut config = Config::new(api_key);
-    config.server_url = std::env::var("SPIDER_ORB_SERVER").ok();
+    config.server_url = server::from_env(Some(source));
     let sessions = Sessions::new(config).expect("the runtime starts");
     let mut updates = sessions.subscribe();
 
     let started = Instant::now();
     let id = match sessions.open(SessionOptions {
         url: Some(url),
+        browser,
         ..SessionOptions::default()
     }) {
         Ok(id) => id,

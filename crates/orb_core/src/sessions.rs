@@ -150,9 +150,25 @@ impl Sessions {
         self.entry(id).and_then(|entry| entry.frame())
     }
 
-    /// Queue a command and return. Commands of one session run in the order sent.
+    /// Why the last address sent to a session did not load, or `None` when it did.
+    pub fn load_failure(&self, id: SessionId) -> Option<OrbError> {
+        self.entry(id)
+            .and_then(|entry| entry.load_failure.load_full())
+            .map(|error| OrbError::clone(&error))
+    }
+
+    /// Queue a command and return. Commands of one session run in the order sent,
+    /// except that `Close` does not wait for a connection or a page load.
     pub fn send(&self, id: SessionId, command: Command) {
         if let Some(entry) = self.entry(id) {
+            if command == Command::Close
+                && matches!(
+                    entry.state(),
+                    SessionState::Connecting | SessionState::Loading
+                )
+            {
+                return entry.shut();
+            }
             // The queue is closed once the session has ended, and a command for an
             // ended session has nowhere to go.
             let _ = entry.queue.send(Msg::Command(command));

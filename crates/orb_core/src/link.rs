@@ -146,19 +146,28 @@ impl Link {
         }
     }
 
-    pub(crate) async fn double_click(&self, x: f64, y: f64) -> Result<()> {
+    /// The second click of a double click. The SDK's own double click sends both, and
+    /// the page has already had the first one.
+    pub(crate) async fn second_click(&self, x: f64, y: f64) -> Result<()> {
         match self {
-            Link::Cdp(cdp) => cdp.double_click_point(x, y).await,
-            Link::Bidi(bidi) => {
-                let press = [
-                    json!({"type": "pointerDown", "button": 0}),
-                    json!({"type": "pointerUp", "button": 0}),
-                ];
-                let mut actions = vec![pointer_move(x, y)];
-                actions.extend(press.iter().cloned());
-                actions.extend(press);
-                bidi.perform_actions(pointer(actions)).await
+            Link::Cdp(_) => {
+                for kind in ["mousePressed", "mouseReleased"] {
+                    self.command(
+                        "Input.dispatchMouseEvent",
+                        json!({
+                            "type": kind,
+                            "x": x,
+                            "y": y,
+                            "button": "left",
+                            "clickCount": 2,
+                        }),
+                    )
+                    .await?;
+                }
+                Ok(())
             }
+            // This browser counts clicks by itself, from their time and place.
+            Link::Bidi(bidi) => bidi.click_point(x, y).await,
         }
     }
 
@@ -257,7 +266,13 @@ impl Link {
         match self {
             Link::Cdp(cdp) => cdp.set_viewport(width, height, 1.0, false).await,
             Link::Bidi(bidi) => bidi
-                .evaluate(&format!("window.resizeTo({width}, {height})"))
+                .send(
+                    "browsingContext.setViewport",
+                    json!({
+                        "context": bidi.context(),
+                        "viewport": { "width": width, "height": height },
+                    }),
+                )
                 .await
                 .map(drop),
         }

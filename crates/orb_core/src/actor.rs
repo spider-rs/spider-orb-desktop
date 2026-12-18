@@ -271,7 +271,7 @@ impl Conn {
         let (width, height) = options.viewport;
         if let Err(error) = conn.link.set_viewport(width, height).await {
             entry.log(
-                LogKind::Error,
+                LogKind::Info,
                 format!("Could not set the page size: {}", conn.fault(error)),
             );
         }
@@ -414,7 +414,7 @@ impl Conn {
             }
             Command::DoubleClick { x, y } => {
                 entry.set_pointer(x, y);
-                let result = self.link.double_click(x, y).await;
+                let result = self.link.second_click(x, y).await;
                 self.after_input();
                 result.map_err(|error| self.fault(error))
             }
@@ -508,6 +508,7 @@ impl Conn {
         let Some(url) = with_scheme(address) else {
             let error = OrbError::Navigation("there is no address to load".into());
             entry.log(LogKind::Error, error.to_string());
+            entry.load_failure.store(Some(Arc::new(error)));
             entry.update(|snapshot| {
                 if snapshot.state == SessionState::Loading {
                     snapshot.state = SessionState::Ready;
@@ -515,6 +516,7 @@ impl Conn {
             });
             return Ok(());
         };
+        entry.load_failure.store(None);
         entry.log(LogKind::Navigation, format!("Loading {url}"));
         entry.update(|snapshot| {
             snapshot.state = SessionState::Loading;
@@ -532,7 +534,11 @@ impl Conn {
                 };
                 entry.log(LogKind::Navigation, format!("Loaded {name}"));
             }
-            Err(error) => entry.log(LogKind::Error, self.fault(error).to_string()),
+            Err(error) => {
+                let error = self.fault(error);
+                entry.log(LogKind::Error, error.to_string());
+                entry.load_failure.store(Some(Arc::new(error)));
+            }
         }
         entry.update(|snapshot| snapshot.state = SessionState::Ready);
         Ok(())

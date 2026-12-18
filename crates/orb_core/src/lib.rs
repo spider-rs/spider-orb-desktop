@@ -15,6 +15,7 @@ mod events;
 pub mod key;
 mod link;
 pub mod links;
+pub mod server;
 mod sessions;
 
 use std::fmt;
@@ -269,6 +270,7 @@ pub enum Command {
         x: f64,
         y: f64,
     },
+    /// The second click of a double click. The first is sent as a `Click`.
     DoubleClick {
         x: f64,
         y: f64,

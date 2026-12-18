@@ -5,7 +5,7 @@
 //! It prints the address and the token, then serves until it is stopped. Calls open
 //! sessions on the real service and use credits.
 
-use orb_core::{Config, Sessions, key};
+use orb_core::{Config, Sessions, key, server};
 
 fn main() {
     let port = match std::env::args().nth(1).map(|text| text.parse::<u16>()) {
@@ -16,12 +16,12 @@ fn main() {
             std::process::exit(2);
         }
     };
-    let Some((api_key, _)) = key::load() else {
+    let Some((api_key, source)) = key::load() else {
         eprintln!("Set {} or save a key in the app first.", key::ENV);
         std::process::exit(2);
     };
     let mut config = Config::new(api_key);
-    config.server_url = std::env::var("SPIDER_ORB_SERVER").ok();
+    config.server_url = server::from_env(Some(source));
     let sessions = Sessions::new(config).expect("the runtime starts");
     let api = match orb_api::serve(sessions, port) {
         Ok(api) => api,

@@ -14,7 +14,8 @@ stores nothing.
 
 The app sends the key to `browser.spider.cloud` when it opens a session. It sends it
 nowhere else. For tests, `SPIDER_ORB_SERVER` can point the app at a stand-in service,
-and the app accepts that address only when it is on this computer.
+and the app accepts that address only when it is on this computer. It never sends the
+key from your keychain there, only a key from `SPIDER_API_KEY`.
 
 ## The local API
 

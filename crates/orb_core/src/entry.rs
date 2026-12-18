@@ -89,6 +89,8 @@ pub(crate) struct Entry {
     frame_seq: AtomicU64,
     /// Why the session failed, kept typed so `ready` can hand back the real error.
     pub(crate) failure: ArcSwapOption<OrbError>,
+    /// Why the last address did not load. Empty while one loads and once one has.
+    pub(crate) load_failure: ArcSwapOption<OrbError>,
     pub(crate) queue: mpsc::UnboundedSender<Msg>,
     /// Ends the session at once, ahead of anything still queued.
     pub(crate) stop: Notify,
@@ -145,6 +147,7 @@ impl Entry {
             frame: ArcSwapOption::empty(),
             frame_seq: AtomicU64::new(0),
             failure: ArcSwapOption::empty(),
+            load_failure: ArcSwapOption::empty(),
             queue,
             stop: Notify::new(),
             transport: ArcSwapOption::empty(),

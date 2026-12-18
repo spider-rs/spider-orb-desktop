@@ -2,7 +2,7 @@
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use orb_api::Running;
 use orb_core::{Config, SessionOptions, SessionState, Sessions};
@@ -33,6 +33,14 @@ impl Answer {
             .as_str()
             .expect("an error text")
             .to_string()
+    }
+}
+
+fn until(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !done() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(5));
     }
 }
 
@@ -84,7 +92,8 @@ impl Rig {
         }
     }
 
-    fn send(&self, call: Call<'_>) -> Answer {
+    /// Send a request and hand back the open connection without reading the answer.
+    fn begin(&self, call: Call<'_>) -> TcpStream {
         let mut request = format!("{} {} HTTP/1.1\r\n", call.method, call.path);
         if let Some(host) = &call.host {
             request += &format!("Host: {host}\r\n");
@@ -109,6 +118,11 @@ impl Rig {
             .set_read_timeout(Some(Duration::from_secs(30)))
             .unwrap();
         stream.write_all(request.as_bytes()).unwrap();
+        stream
+    }
+
+    fn send(&self, call: Call<'_>) -> Answer {
+        let mut stream = self.begin(call);
         let mut raw = Vec::new();
         stream.read_to_end(&mut raw).unwrap();
 
@@ -487,6 +501,52 @@ fn a_session_that_ended_is_gone() {
         json!({"url": "example.com"}),
     );
     assert_eq!(moved.status, 410);
+}
+
+#[test]
+fn a_caller_that_hangs_up_leaves_no_session_open() {
+    let rig = Rig::new();
+    rig.fixture.stall(true);
+    let mut call = rig.call("POST", "/v1/sessions");
+    call.body = Some(json!({"url": "https://example.com/item"}));
+    let stream = rig.begin(call);
+    until("the session", || rig.sessions.list().len() == 1);
+    drop(stream);
+    until("the session to go", || rig.sessions.list().is_empty());
+    until("its socket to close", || rig.fixture.open_sockets() == 0);
+}
+
+#[test]
+fn switching_the_api_off_closes_a_session_still_opening() {
+    let rig = Rig::new();
+    rig.fixture.stall(true);
+    let _stream = rig.begin(rig.call("POST", "/v1/sessions"));
+    until("the session", || rig.sessions.list().len() == 1);
+    let Rig { api, sessions, .. } = rig;
+    api.shutdown();
+    assert!(sessions.list().is_empty());
+}
+
+#[test]
+fn a_page_that_does_not_load_is_an_error_and_other_trouble_is_not() {
+    let rig = Rig::new();
+    let lost = rig.post("/v1/sessions", json!({"url": "nowhere.invalid"}));
+    assert_eq!(lost.status, 502);
+    assert!(lost.error().contains("ERR_NAME_NOT_RESOLVED"));
+    assert!(rig.sessions.list().is_empty());
+
+    let opened = rig.post("/v1/sessions", json!({})).json();
+    let path = format!("/v1/sessions/{}/navigate", opened["id"]);
+    assert_eq!(
+        rig.post(&path, json!({"url": "nowhere.invalid"})).status,
+        502
+    );
+    // The earlier failure is in the log and has nothing to do with this call.
+    assert_eq!(
+        rig.post(&path, json!({"url": "https://example.com/item"}))
+            .status,
+        200
+    );
 }
 
 #[test]
