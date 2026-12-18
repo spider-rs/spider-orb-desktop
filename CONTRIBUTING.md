@@ -58,7 +58,7 @@ fails on a license that is not on the list in `deny.toml`.
 
 ## What belongs here
 
-The app is a window onto the remote browser. Rendering, stealth and extraction happen
+The app is a window onto the remote browser. Rendering and extraction happen
 in the service, so a request to change how those behave belongs with
 [Spider support](https://spider.cloud). Bugs in the window, the local API and the
 session handling belong here.

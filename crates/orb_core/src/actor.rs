@@ -731,7 +731,7 @@ impl Conn {
         if entry.snapshot().stealth_level != level {
             entry.log(
                 LogKind::Stealth,
-                format!("Stealth is now at level {level}."),
+                format!("The session is now at level {level}."),
             );
         }
         entry.update(|snapshot| {

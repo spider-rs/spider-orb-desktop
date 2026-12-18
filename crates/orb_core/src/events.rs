@@ -105,7 +105,7 @@ pub(crate) fn wire(
                 entry.update(|snapshot| snapshot.stealth_level = level);
                 entry.log(
                     LogKind::Stealth,
-                    format!("Stealth raised to level {level}."),
+                    format!("The service raised the session to level {level}."),
                 );
             }
         }),

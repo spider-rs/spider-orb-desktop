@@ -4,8 +4,8 @@ A desktop app for [Spider](https://spider.cloud)'s remote browser. Open a sessio
 a cloud browser, watch the page as it loads, click and type in it, and take the same
 session into your own code.
 
-The browser runs on Spider. This app is the window onto it, written in Rust, and all
-of its source is in this repo.
+The browser runs on Spider. This app is the window onto it, and all of its source is
+in this repo.
 
 ![The session view](docs/session.png)
 
@@ -25,7 +25,7 @@ Sessions use credits from your Spider account. See [pricing](https://spider.clou
 - **Watch and drive a page.** The picture in the window is the remote page. Clicks,
   typing and scrolling go to the remote browser.
 - **Run several sessions.** Each one has its own browser, and you choose the browser,
-  the stealth level, the country and how CAPTCHAs are handled.
+  the country and how CAPTCHAs are handled.
 - **Read the page.** Get the rendered HTML or a screenshot. With an AI Studio plan on
   your Spider account, the app can also ask Spider to read structured data off the
   page without selectors from you.

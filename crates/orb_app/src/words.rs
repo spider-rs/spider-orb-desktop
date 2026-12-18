@@ -117,7 +117,7 @@ pub fn log_kind(kind: LogKind) -> &'static str {
         LogKind::Info => "info",
         LogKind::Navigation => "page",
         LogKind::Captcha => "captcha",
-        LogKind::Stealth => "stealth",
+        LogKind::Stealth => "level",
         LogKind::Retry => "retry",
         LogKind::Metering => "credits",
         LogKind::Recording => "recording",

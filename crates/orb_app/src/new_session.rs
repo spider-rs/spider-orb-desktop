@@ -15,9 +15,6 @@ use crate::address;
 
 type Choice = Entity<SelectState<Vec<SharedString>>>;
 
-/// The names shown for the stealth levels. The first lets the service decide.
-const STEALTH: [&str; 4] = ["Automatic", "1", "2", "3"];
-
 fn browser_label(browser: Browser) -> &'static str {
     match browser {
         Browser::Auto => "Automatic",
@@ -78,7 +75,6 @@ pub struct NewSessionForm {
     url: Entity<InputState>,
     country: Entity<InputState>,
     browser: Choice,
-    stealth: Choice,
     captcha: Choice,
     record: bool,
     _subscriptions: Vec<Subscription>,
@@ -121,7 +117,6 @@ impl NewSessionForm {
         ];
         Self {
             browser: choice(browsers, 0, window, cx),
-            stealth: choice(STEALTH.iter().map(|s| (*s).into()).collect(), 0, window, cx),
             captcha: choice(captchas, captcha_at, window, cx),
             url,
             country,
@@ -151,7 +146,8 @@ impl NewSessionForm {
         Filled {
             url: self.url.read(cx).value().to_string(),
             browser: at(&self.browser),
-            stealth: at(&self.stealth),
+            // The service sets the level a page needs. The window does not offer it.
+            stealth: 0,
             country: self.country.read(cx).value().to_string(),
             captcha: at(&self.captcha),
             record: self.record,
@@ -179,17 +175,6 @@ impl Render for NewSessionForm {
                     Select::new(&self.browser)
                         .small()
                         .accessibility_label("Browser"),
-                ),
-            )
-            .child(
-                field(
-                    "Stealth",
-                    "Automatic raises the level only when a page needs it.",
-                )
-                .child(
-                    Select::new(&self.stealth)
-                        .small()
-                        .accessibility_label("Stealth level"),
                 ),
             )
             .child(
@@ -286,7 +271,6 @@ mod tests {
     #[test]
     fn every_choice_has_a_name() {
         assert_eq!(browser_label(Browser::Auto), "Automatic");
-        assert_eq!(STEALTH[0], "Automatic");
         for captcha in Captcha::ALL {
             assert!(!captcha_label(captcha).is_empty());
         }

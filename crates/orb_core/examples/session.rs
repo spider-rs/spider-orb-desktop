@@ -71,6 +71,22 @@ fn main() {
             ),
             None => println!("no picture arrived in 4s"),
         }
+
+        // The window resizes the remote page to fit its own area. Do the same once.
+        sessions.send(
+            id,
+            Command::Resize {
+                width: 1440,
+                height: 900,
+            },
+        );
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        if let Some(frame) = sessions.frame(id) {
+            println!(
+                "after a resize to 1440x900 the picture is {}x{}",
+                frame.width, frame.height
+            );
+        }
         sessions.send(id, Command::SetLive(false));
 
         for request in [Request::Html, Request::Screenshot, Request::Scrape] {
