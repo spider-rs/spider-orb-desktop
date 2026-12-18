@@ -42,7 +42,6 @@ fn tidy(message: &str, key: &str) -> String {
     for label in [
         "WebSocket error: ",
         "CDP error: ",
-        "BiDi error: ",
         "Navigation failed: ",
         "IO error: ",
     ] {

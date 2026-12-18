@@ -82,28 +82,14 @@ pub enum Browser {
     #[default]
     Auto,
     Chrome,
-    Firefox,
-    Servo,
-    Lightpanda,
 }
 
 impl Browser {
-    pub const ALL: [Browser; 5] = [
-        Browser::Auto,
-        Browser::Chrome,
-        Browser::Firefox,
-        Browser::Servo,
-        Browser::Lightpanda,
-    ];
-
     /// The name the service knows this browser by.
     pub fn as_str(self) -> &'static str {
         match self {
             Browser::Auto => "auto",
             Browser::Chrome => "chrome",
-            Browser::Firefox => "firefox",
-            Browser::Servo => "servo",
-            Browser::Lightpanda => "lightpanda",
         }
     }
 }

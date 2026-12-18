@@ -24,13 +24,13 @@ Sessions use credits from your Spider account. See [pricing](https://spider.clou
 
 - **Watch and drive a page.** The picture in the window is the remote page. Clicks,
   typing and scrolling go to the remote browser.
-- **Run several sessions.** Each one has its own browser, and you choose the browser,
-  the country and how CAPTCHAs are handled.
+- **Run several sessions.** Each one has its own browser, and you choose the country
+  and how CAPTCHAs are handled.
 - **Read the page.** Get the rendered HTML or a screenshot. With an AI Studio plan on
   your Spider account, the app can also ask Spider to read structured data off the
   page without selectors from you.
-- **See what happened.** The activity panel lists each load, CAPTCHA, browser switch
-  and the credits used.
+- **See what happened.** The activity panel lists each load, each CAPTCHA and the credits
+  used.
 - **Copy the code.** The code panel writes the current session as TypeScript, Python
   or Go for the [spider-browser](https://github.com/spider-rs/spider-browser) SDK.
 - **Call it over HTTP.** Switch on the local API and any program on your computer can
