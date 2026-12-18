@@ -1,13 +1,13 @@
 //! The local HTTP API, as the window sees it.
 //!
-//! This is the only file in the window that names `orb_api`, and [`start`] holds the
-//! only call into it. The rest of the window works with [`Running`] and the two
+//! Beside `main`, which serves agents with no window, this is the only file that names
+//! `orb_api`, and [`start`] holds the only call into it. The rest of the window works with [`Running`] and the two
 //! functions that write the examples.
 
 use std::any::Any;
 use std::net::SocketAddr;
 
-use orb_core::Sessions;
+use orb_core::{Sessions, key};
 
 /// The port the local API asks for. It is only ever opened on 127.0.0.1.
 pub const PORT: u16 = 7717;
@@ -19,6 +19,18 @@ pub struct Running {
     pub token: String,
     /// Whatever `orb_api` hands back to keep the listener alive.
     _server: Box<dyn Any>,
+}
+
+/// Whether this run tells `spider-orb mcp` where the window is. Tests and pictures for
+/// design review leave the person's keychain alone.
+const SHARED: bool = !cfg!(any(test, feature = "shots"));
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        if SHARED {
+            key::forget_window();
+        }
+    }
 }
 
 impl Running {
@@ -37,11 +49,33 @@ pub fn start(sessions: Sessions, port: u16) -> Result<Running, String> {
             format!("Could not start the local API: {error}")
         }
     })?;
+    let window = key::Window {
+        port: server.port(),
+        token: server.token().to_owned(),
+        proof: server.proof().to_owned(),
+    };
+    if SHARED && let Err(error) = key::share_window(&window) {
+        // The API works all the same. An agent then runs its sessions on its own.
+        eprintln!("Could not tell agents about this window: {error}");
+    }
     Ok(Running {
         addr: server.addr(),
         token: server.token().to_owned(),
         _server: Box::new(server),
     })
+}
+
+/// The command that gives Claude Code this app's browser.
+pub fn agent_setup() -> String {
+    // An AppImage runs from a folder that is gone once it quits, so it names its file.
+    let program = std::env::var_os("APPIMAGE")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::current_exe().ok())
+        .map_or_else(
+            || "spider-orb".to_string(),
+            |path| path.display().to_string(),
+        );
+    format!("claude mcp add spider-orb -- \"{program}\" mcp")
 }
 
 /// A curl call that lists the open sessions.

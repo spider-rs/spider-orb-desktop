@@ -48,6 +48,42 @@ Service such as GNOME Keyring to keep your key.
 - **Call it over HTTP.** Switch on the local API and any program on your computer can
   open sessions through the app.
 
+## Use it from an AI agent
+
+Spider Orb speaks the [Model Context Protocol](https://modelcontextprotocol.io), so an
+agent can open a page, read it, click, type and scroll. Save your key in the app first,
+then add it to Claude Code:
+
+```bash
+# macOS
+claude mcp add spider-orb -- "/Applications/Spider Orb.app/Contents/MacOS/spider-orb" mcp
+```
+
+The app's local API tab shows this command for your system. Any other MCP client can run
+the same program with `mcp` after it.
+
+To watch the agent work, open the app and switch on the local API. Its sessions then open
+in the window. With the window closed or the local API off, they run with no window, and
+they close when the agent quits. An agent that is given its own `SPIDER_API_KEY` always
+runs with no window, on that key.
+
+| Tool | What it does |
+|---|---|
+| `open_session`, `close_session`, `list_sessions` | Start, end and list browsers |
+| `navigate`, `go_back` | Move between pages |
+| `read_page` | Read the text, and the links, buttons and fields in view with their positions |
+| `screenshot` | See the part of the page in view |
+| `click`, `type_text`, `press_key`, `scroll` | Act on the page |
+
+An open session uses credits from your Spider account, whoever opened it.
+
+You can store the key without the window too. The program reads it from stdin, so it
+stays off the command line:
+
+```bash
+spider-orb key set < key.txt
+```
+
 ## The local API
 
 The local API is off until you switch it on in the app. It listens on `127.0.0.1`
@@ -85,6 +121,7 @@ curl -s -X POST $ORB/v1/screenshot \
 | `POST /v1/sessions/{id}/navigate` | Load an address in a session |
 | `POST /v1/scrape` | Open, load, return the HTML, close |
 | `POST /v1/screenshot` | Open, load, return a PNG, close |
+| `POST /mcp` | Take a Model Context Protocol message |
 
 ### Without the window
 

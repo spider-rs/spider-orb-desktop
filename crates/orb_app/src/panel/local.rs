@@ -108,6 +108,18 @@ impl Workspace {
                         cx,
                     ))
             })
+            .child(labelled(
+                "Connect an AI agent",
+                "copy-agent",
+                Some("agent-setup"),
+                local_api::agent_setup(),
+                cx,
+            ))
+            .child(div().text_xs().text_color(muted).child(
+                "This sets up Claude Code. Any MCP client can run the same program with \
+                 mcp after it. While the local API is on, the agent's sessions open in this \
+                 window.",
+            ))
             .overflow_y_scrollbar()
             .into_any_element()
     }

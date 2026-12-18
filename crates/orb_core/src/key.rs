@@ -12,6 +12,8 @@ pub const ENV: &str = "SPIDER_API_KEY";
 /// The keychain entry's service and account names.
 pub const SERVICE: &str = "cloud.spider.orb";
 pub const ACCOUNT: &str = "api-key";
+/// The entry that tells `spider-orb mcp` how to reach the open window.
+const WINDOW: &str = "local-api";
 
 /// Where a key came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,13 +24,14 @@ pub enum Source {
 
 /// The key to use, and where it came from. `None` when the person has not given one.
 pub fn load() -> Option<(String, Source)> {
-    load_from(std::env::var(ENV).ok(), &Keychain)
+    load_from(std::env::var(ENV).ok(), &Keychain(ACCOUNT))
 }
 
 /// Tidy what a person pasted: trim it, and drop a leading `Bearer `. `None` when
 /// nothing usable is left.
 pub fn clean(pasted: &str) -> Option<String> {
-    let mut key = pasted.trim();
+    // A file saved on Windows can start with a byte order mark, which trim leaves.
+    let mut key = pasted.trim_start_matches('\u{feff}').trim();
     // Keys are often copied out of a header or a quoted example.
     for quote in ['"', '\'', '`'] {
         if let Some(inner) = key
@@ -43,11 +46,11 @@ pub fn clean(pasted: &str) -> Option<String> {
     {
         key = key[7..].trim();
     }
-    // A key is one word. Anything with a gap or a control character in it is a
-    // sentence or a broken paste, and sending it would only fail later.
+    // A key is one word of plain characters. Anything else is a sentence or a broken
+    // paste, and sending it would only fail later.
     if key.is_empty()
         || key.eq_ignore_ascii_case("bearer")
-        || key.chars().any(|c| c.is_whitespace() || c.is_control())
+        || !key.chars().all(|c| c.is_ascii_graphic())
     {
         return None;
     }
@@ -56,12 +59,59 @@ pub fn clean(pasted: &str) -> Option<String> {
 
 /// Store the key in the keychain, replacing any that is there.
 pub fn save(key: &str) -> Result<(), OrbError> {
-    save_to(&Keychain, key)
+    save_to(&Keychain(ACCOUNT), key)
 }
 
 /// Remove the stored key. Not an error when there is none.
 pub fn clear() -> Result<(), OrbError> {
-    clear_from(&Keychain)
+    clear_from(&Keychain(ACCOUNT))
+}
+
+/// How `spider-orb mcp` reaches the window's local API.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Window {
+    pub port: u16,
+    /// What a caller sends to show that it may call.
+    pub token: String,
+    /// What the window sends back to show that it is the window. It goes only to a
+    /// caller with the token, so a program that takes the port over later lacks it.
+    pub proof: String,
+}
+
+// Written by hand so that printing one can never show its secrets.
+impl std::fmt::Debug for Window {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Window({})", self.port)
+    }
+}
+
+/// Leave word of the window's local API for the same program when an agent starts it.
+/// The keychain keeps its secrets out of every file.
+pub fn share_window(window: &Window) -> Result<(), OrbError> {
+    let Window { port, token, proof } = window;
+    Keychain(WINDOW)
+        .set(&format!("{port} {token} {proof}"))
+        .map_err(OrbError::Other)
+}
+
+/// The window's local API, if a window left word of one. It may have stopped since.
+pub fn window() -> Option<Window> {
+    window_from(&Keychain(WINDOW).get().ok().flatten()?)
+}
+
+/// Take back what [`share_window`] left.
+pub fn forget_window() {
+    let _ = Keychain(WINDOW).delete();
+}
+
+fn window_from(stored: &str) -> Option<Window> {
+    let mut parts = stored.split(' ');
+    let mut part = || parts.next().filter(|part| !part.is_empty());
+    Some(Window {
+        port: part()?.parse().ok()?,
+        token: part()?.to_string(),
+        proof: part()?.to_string(),
+    })
 }
 
 /// A place a key can be kept. The real one is the system keychain; tests use one in
@@ -75,18 +125,18 @@ trait Store {
 }
 
 /// Keychain Services on macOS, the Credential Manager on Windows and the Secret
-/// Service on Linux, as `keyring` picks them.
-struct Keychain;
+/// Service on Linux, as `keyring` picks them. It holds the entry's account name.
+struct Keychain(&'static str);
 
 impl Keychain {
-    fn entry() -> Result<keyring::Entry, String> {
-        keyring::Entry::new(SERVICE, ACCOUNT).map_err(|error| error.to_string())
+    fn entry(&self) -> Result<keyring::Entry, String> {
+        keyring::Entry::new(SERVICE, self.0).map_err(|error| error.to_string())
     }
 }
 
 impl Store for Keychain {
     fn get(&self) -> Result<Option<String>, String> {
-        match Self::entry()?.get_password() {
+        match self.entry()?.get_password() {
             Ok(key) => Ok(Some(key)),
             Err(keyring::Error::NoEntry) => Ok(None),
             Err(error) => Err(error.to_string()),
@@ -94,13 +144,13 @@ impl Store for Keychain {
     }
 
     fn set(&self, key: &str) -> Result<(), String> {
-        Self::entry()?
+        self.entry()?
             .set_password(key)
             .map_err(|error| error.to_string())
     }
 
     fn delete(&self) -> Result<(), String> {
-        match Self::entry()?.delete_credential() {
+        match self.entry()?.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(error) => Err(error.to_string()),
         }
@@ -183,6 +233,8 @@ mod tests {
         assert_eq!(clean("   "), None);
         assert_eq!(clean("Bearer "), None);
         assert_eq!(clean("my key is sk-abc"), None);
+        assert_eq!(clean("\u{feff}sk-abc\r\n").as_deref(), Some("sk-abc"));
+        assert_eq!(clean("sk-\u{200b}abc"), None);
         // Quotes with nothing between them, nested and alone.
         for broken in ["\"'\"", "\"`\"", "'`'", "\"\"", "''"] {
             clean(broken);
@@ -208,6 +260,26 @@ mod tests {
             load_from(Some("  ".into()), &store),
             Some(("sk-stored".into(), Source::Keychain))
         );
+    }
+
+    #[test]
+    fn a_window_is_a_port_a_token_and_a_proof() {
+        let window = window_from("7717 abc def").unwrap();
+        assert_eq!(
+            (window.port, &*window.token, &*window.proof),
+            (7717, "abc", "def")
+        );
+        assert_eq!(format!("{window:?}"), "Window(7717)");
+        for broken in [
+            "",
+            "7717",
+            "7717 abc",
+            "7717  def",
+            "x abc def",
+            "99999 abc def",
+        ] {
+            assert_eq!(window_from(broken), None, "{broken}");
+        }
     }
 
     #[test]

@@ -35,6 +35,7 @@ const SCREENCAST_GAP: Duration = Duration::from_millis(66);
 /// How long a load started by back, forward or reload may take to settle.
 const SETTLE: Duration = Duration::from_secs(10);
 const READ_PAGE: &str = "JSON.stringify([location.href, document.title])";
+const LOOK: &str = include_str!("look.js");
 
 /// How a session came to its end.
 enum Outcome {
@@ -378,6 +379,13 @@ impl Conn {
                         self.entry.log(LogKind::Error, error.to_string());
                     }
                 }
+                Some(Msg::Run(command, reply)) => {
+                    let result = self.run(command).await;
+                    if let Err(error) = &result {
+                        self.entry.log(LogKind::Error, error.to_string());
+                    }
+                    let _ = reply.send(result);
+                }
                 Some(Msg::Request(request, reply)) => {
                     let _ = reply.send(self.answer(request).await);
                 }
@@ -389,8 +397,8 @@ impl Conn {
         let entry = &self.entry;
         match command {
             Command::Navigate(address) => self.navigate(&address).await,
-            Command::Back => self.travel("window.history.back()").await,
-            Command::Forward => self.travel("window.history.forward()").await,
+            Command::Back => self.travel(-1).await,
+            Command::Forward => self.travel(1).await,
             Command::Reload => {
                 entry.update(|snapshot| snapshot.state = SessionState::Loading);
                 let result = self.link.reload().await;
@@ -489,6 +497,36 @@ impl Conn {
                     ),
                     other => other,
                 }),
+            Request::Look => self.look().await.map(Reply::Look),
+            Request::View => {
+                let picture = self
+                    .link
+                    .live_picture()
+                    .await
+                    .map_err(|error| self.fault(error))?;
+                decode(&picture)
+                    .map(Reply::View)
+                    .ok_or_else(|| OrbError::Other("The picture could not be read.".into()))
+            }
+        }
+    }
+
+    /// Read the page once it has loaded. A click can start a load between the wait and
+    /// the reading, which ends the reading, so it is tried a second time.
+    async fn look(&self) -> Result<Value, OrbError> {
+        let unread = || OrbError::Other("The page could not be read.".into());
+        let mut tries = 0;
+        loop {
+            tries += 1;
+            self.loaded().await;
+            match self.link.evaluate(LOOK).await {
+                Ok(value) => {
+                    let text = value.as_str().ok_or_else(unread)?;
+                    return serde_json::from_str(text).map_err(|_| unread());
+                }
+                Err(error) if tries >= 2 => return Err(self.fault(error)),
+                Err(_) => sleep(Duration::from_millis(300)).await,
+            }
         }
     }
 
@@ -536,19 +574,56 @@ impl Conn {
         Ok(())
     }
 
-    /// Go back or forward in the page's history.
-    async fn travel(&self, script: &str) -> Result<(), OrbError> {
+    /// Go back (-1) or forward (1) in the session's history. The page's own
+    /// `history.back()` is not used: the service's browser does not load a page for it.
+    async fn travel(&self, step: i64) -> Result<(), OrbError> {
+        let history = self
+            .link
+            .command("Page.getNavigationHistory", json!({}))
+            .await
+            .map_err(|error| self.fault(error))?;
+        let entry = history
+            .get("currentIndex")
+            .and_then(Value::as_i64)
+            .and_then(|at| usize::try_from(at + step).ok())
+            .and_then(|to| history.get("entries")?.get(to));
+        // A session starts on a blank page, which is nowhere to go back to.
+        let id = entry
+            .filter(|entry| entry.get("url").and_then(Value::as_str) != Some("about:blank"))
+            .and_then(|entry| entry.get("id"));
+        let Some(id) = id else {
+            return Err(OrbError::Other(
+                if step < 0 {
+                    "There is no page to go back to."
+                } else {
+                    "There is no page to go forward to."
+                }
+                .into(),
+            ));
+        };
         self.entry
             .update(|snapshot| snapshot.state = SessionState::Loading);
-        let result = self.link.evaluate(script).await;
+        let result = self
+            .link
+            .command("Page.navigateToHistoryEntry", json!({ "entryId": id }))
+            .await;
         self.settle().await;
         result.map(drop).map_err(|error| self.fault(error))
     }
 
     /// Wait for a load that the browser started on its own, then read the page.
     async fn settle(&self) {
-        let deadline = Instant::now() + SETTLE;
         sleep(Duration::from_millis(100)).await;
+        self.loaded().await;
+        self.read_page().await;
+        self.await_screencast();
+        self.entry
+            .update(|snapshot| snapshot.state = SessionState::Ready);
+    }
+
+    /// Wait until the page says it has loaded, or until it has had long enough.
+    async fn loaded(&self) {
+        let deadline = Instant::now() + SETTLE;
         while Instant::now() < deadline {
             let state = timeout(QUICK, self.link.evaluate("document.readyState")).await;
             match state {
@@ -558,10 +633,6 @@ impl Conn {
                 _ => break,
             }
         }
-        self.read_page().await;
-        self.await_screencast();
-        self.entry
-            .update(|snapshot| snapshot.state = SessionState::Ready);
     }
 
     /// Give the screencast its full grace from now. A page that is still loading has

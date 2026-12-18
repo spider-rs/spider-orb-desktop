@@ -292,6 +292,12 @@ pub enum Request {
     Screenshot,
     /// Structured data the service reads off the page, with no selectors given.
     Scrape,
+    /// The page as a program needs it: its text, and what is in view to click or type
+    /// into, with positions. Waits for a load that is still running.
+    Look,
+    /// A JPEG of the part of the page in view. Its pixels are the positions that
+    /// [`Command::Click`] takes.
+    View,
 }
 
 /// The answer to a [`Request`].
@@ -300,6 +306,8 @@ pub enum Reply {
     Html(String),
     Screenshot(Vec<u8>),
     Scrape(serde_json::Value),
+    Look(serde_json::Value),
+    View(Vec<u8>),
 }
 
 /// What changed. The window repaints on these; it reads the new state from

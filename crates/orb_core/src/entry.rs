@@ -22,6 +22,8 @@ pub(crate) const LOG_LINES: usize = 500;
 /// What a session's task takes from its queue, in the order sent.
 pub(crate) enum Msg {
     Command(Command),
+    /// A command whose outcome somebody waits for.
+    Run(Command, oneshot::Sender<Result<(), OrbError>>),
     Request(Request, oneshot::Sender<Result<Reply, OrbError>>),
 }
 
@@ -98,6 +100,9 @@ pub(crate) struct Entry {
     /// True once the socket has been up, so a later "not connected" means it dropped.
     pub(crate) connected: AtomicBool,
     changed: watch::Sender<()>,
+    /// Opened by a program, which goes by positions on the page. See
+    /// [`crate::Sessions::open_for_program`].
+    pub(crate) by_program: AtomicBool,
     live: AtomicBool,
     pictures: AtomicU8,
     /// Whether the screencast has delivered anything since it was last started.
@@ -153,6 +158,7 @@ impl Entry {
             transport: ArcSwapOption::empty(),
             connected: AtomicBool::new(false),
             changed: watch::channel(()).0,
+            by_program: AtomicBool::new(false),
             live: AtomicBool::new(false),
             pictures: AtomicU8::new(Pictures::Off as u8),
             screencast_seen: AtomicBool::new(false),

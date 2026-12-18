@@ -19,6 +19,12 @@
 //! - `POST /v1/scrape` loads a page in a session of its own and answers with
 //!   `{"url", "html", "data"}`. `data` is filled when the body has `"extract": true`.
 //! - `POST /v1/screenshot` does the same and answers with a PNG.
+//! - `POST /mcp` takes a Model Context Protocol message, so an AI agent can drive
+//!   sessions step by step.
+
+mod agent;
+mod mcp;
+pub mod stdio;
 
 use std::fmt;
 use std::future::Future;
@@ -37,9 +43,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
-use orb_core::{
-    Command, OrbError, Reply, Request, SessionId, SessionOptions, SessionSnapshot, Sessions,
-};
+use orb_core::{OrbError, Reply, Request, SessionId, SessionOptions, SessionSnapshot, Sessions};
 use serde_json::{Value, json};
 use tokio::sync::{Semaphore, oneshot};
 use tokio::task::JoinSet;
@@ -55,10 +59,14 @@ const MAX_CONNECTIONS: usize = 32;
 /// idle between requests.
 const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// The header of an `/mcp` answer that holds [`Running::proof`].
+pub(crate) const PROOF: &str = "x-spider-orb";
+
 /// The API while it runs. It stops when this is dropped.
 pub struct Running {
     addr: SocketAddr,
     token: String,
+    proof: String,
     stop: Option<oneshot::Sender<()>>,
     thread: Option<thread::JoinHandle<()>>,
 }
@@ -82,6 +90,12 @@ impl Running {
     /// every start.
     pub fn token(&self) -> &str {
         &self.token
+    }
+
+    /// What `/mcp` answers carry in [`PROOF`], so that the caller knows this is the
+    /// program that made the token.
+    pub fn proof(&self) -> &str {
+        &self.proof
     }
 
     /// Stop listening and cut any call still running. Sessions those calls opened
@@ -124,9 +138,11 @@ pub fn serve(sessions: Sessions, port: u16) -> std::io::Result<Running> {
     listener.set_nonblocking(true)?;
     let addr = listener.local_addr()?;
     let token = new_token()?;
+    let proof = new_token()?;
     let state = Arc::new(Shared {
         sessions,
         token: token.clone(),
+        proof: proof.clone(),
         hosts: [
             format!("127.0.0.1:{}", addr.port()),
             format!("localhost:{}", addr.port()),
@@ -154,6 +170,7 @@ pub fn serve(sessions: Sessions, port: u16) -> std::io::Result<Running> {
     Ok(Running {
         addr,
         token,
+        proof,
         stop: Some(stop),
         thread: Some(thread),
     })
@@ -199,6 +216,7 @@ fn new_token() -> std::io::Result<String> {
 struct Shared {
     sessions: Sessions,
     token: String,
+    proof: String,
     /// The two `Host` values that mean this machine and this port.
     hosts: [String; 2],
 }
@@ -212,6 +230,7 @@ fn router(state: Arc<Shared>) -> Router {
         .route("/v1/sessions/{id}/navigate", post(navigate))
         .route("/v1/scrape", post(scrape))
         .route("/v1/screenshot", post(screenshot))
+        .route("/mcp", post(mcp_message))
         .fallback(not_found)
         // Added last so that it also covers the fallback: a caller without the token
         // learns nothing, not even which paths exist.
@@ -352,12 +371,12 @@ fn session_id(text: &str) -> Result<SessionId, Failure> {
 /// A session opened here starts with live pictures off: a program that calls the API
 /// is not looking at them. The window turns them on for the session it shows.
 fn open(sessions: &Sessions, options: SessionOptions) -> Result<SessionId, Failure> {
-    let id = sessions.open(options).map_err(|error| match error {
-        OrbError::Other(text) => Failure(StatusCode::BAD_REQUEST, text),
-        other => other.into(),
-    })?;
-    sessions.send(id, Command::SetLive(false));
-    Ok(id)
+    sessions
+        .open_for_program(options)
+        .map_err(|error| match error {
+            OrbError::Other(text) => Failure(StatusCode::BAD_REQUEST, text),
+            other => other.into(),
+        })
 }
 
 /// Bound a call. The futures from `Sessions` have no time limit of their own.
@@ -424,13 +443,7 @@ impl Temporary {
 }
 
 async fn open_session(State(shared): App, bytes: Bytes) -> Result<Response, Failure> {
-    let options = options(body(&bytes)?)?;
-    // Until the caller has its answer nobody knows the session's id, so it is closed
-    // if the page does not load, the caller hangs up or the API is switched off.
-    let session = Temporary::open(&shared.sessions, options)?;
-    let snapshot = within(shared.sessions.ready(session.id)).await?;
-    loaded(&shared.sessions, session.id)?;
-    session.keep();
+    let snapshot = agent::open(&shared.sessions, options(body(&bytes)?)?).await?;
     Ok((StatusCode::CREATED, axum::Json(snapshot)).into_response())
 }
 
@@ -451,11 +464,7 @@ async fn get_session(
 }
 
 async fn delete_session(State(shared): App, Path(id): Path<String>) -> Result<StatusCode, Failure> {
-    let id = session_id(&id)?;
-    if shared.sessions.get(id).is_none() {
-        return Err(OrbError::NoSession(id).into());
-    }
-    shared.sessions.remove(id);
+    agent::close(&shared.sessions, session_id(&id)?)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -466,16 +475,27 @@ async fn navigate(
 ) -> Result<axum::Json<SessionSnapshot>, Failure> {
     let id = session_id(&id)?;
     let url = url_of(&body(&bytes)?)?;
-    let sessions = &shared.sessions;
-    sessions.send(id, Command::Navigate(url));
-    // Commands and requests of a session run in order, so the answer to this
-    // request arrives only after the page has loaded. The HTML itself is not used.
-    within(sessions.request(id, Request::Html)).await?;
-    loaded(sessions, id)?;
-    sessions
-        .get(id)
+    agent::navigate(&shared.sessions, id, url)
+        .await
         .map(axum::Json)
-        .ok_or_else(|| OrbError::NoSession(id).into())
+}
+
+async fn mcp_message(State(shared): App, bytes: Bytes) -> impl IntoResponse {
+    (
+        [(PROOF, shared.proof.clone())],
+        mcp_answer(&shared, &bytes).await,
+    )
+}
+
+async fn mcp_answer(shared: &Shared, bytes: &Bytes) -> Response {
+    let Ok(message) = serde_json::from_slice::<Value>(bytes) else {
+        let answer = mcp::failure(&Value::Null, -32700, "This is not valid JSON.");
+        return (StatusCode::BAD_REQUEST, axum::Json(answer)).into_response();
+    };
+    match mcp::answer(Some(&shared.sessions), &message).await {
+        Some(answer) => axum::Json(answer).into_response(),
+        None => StatusCode::ACCEPTED.into_response(),
+    }
 }
 
 async fn scrape(State(shared): App, bytes: Bytes) -> Result<axum::Json<Value>, Failure> {

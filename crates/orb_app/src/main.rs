@@ -26,7 +26,8 @@ use gpui::{
     WindowBounds, WindowOptions, actions, px, size,
 };
 use gpui_component::{Root, TitleBar};
-use orb_core::{key, server};
+use orb_api::stdio;
+use orb_core::{Config, Sessions, key, server};
 
 use crate::app::{Launch, OrbApp};
 use crate::words::APP_NAME;
@@ -48,9 +49,50 @@ actions!(
 const HELP: &str = "\
 Spider Orb opens a window on Spider's remote browser.
 
-Usage: spider-orb [--version] [--help]
+Usage: spider-orb              Open the window
+       spider-orb mcp          Serve an AI agent over stdin and stdout (MCP)
+       spider-orb key set      Store the API key given on stdin
+       spider-orb key clear    Remove the stored API key
+       spider-orb [--version] [--help]
 
 The API key is read from SPIDER_API_KEY, else from the system keychain.";
+
+/// Store the key that comes in on stdin, so that it is never on a command line.
+fn set_key() -> Result<(), String> {
+    let mut pasted = String::new();
+    std::io::stdin()
+        .read_line(&mut pasted)
+        .map_err(|error| format!("Could not read the key: {error}"))?;
+    key::save(&pasted).map_err(|error| error.to_string())
+}
+
+/// Serve an agent that started this program, until it hangs up.
+fn serve_agent() -> Result<(), String> {
+    let here = || {
+        let (api_key, source) = key::load().ok_or_else(|| {
+            format!(
+                "There is no Spider API key yet. Open Spider Orb and paste one, or set {}.",
+                key::ENV
+            )
+        })?;
+        let mut config = Config::new(api_key);
+        config.server_url = server::from_env(Some(source));
+        Sessions::new(config).map_err(|error| format!("Could not start: {error}"))
+    };
+    // The window runs on its own key. An agent that was given one keeps to that, or its
+    // sessions would be charged to another account.
+    let given = std::env::var(key::ENV).is_ok_and(|key| key::clean(&key).is_some());
+    let window = || (!given).then(key::window).flatten();
+    stdio::run(here, window).map_err(|error| format!("Could not go on: {error}"))
+}
+
+/// End a run that opens no window.
+fn finish(result: Result<(), String>) -> ! {
+    if let Err(error) = &result {
+        eprintln!("{error}");
+    }
+    std::process::exit(i32::from(result.is_err()));
+}
 
 fn menus() -> Vec<Menu> {
     vec![
@@ -151,6 +193,12 @@ fn main() {
             println!("{APP_NAME} {}", env!("CARGO_PKG_VERSION"));
             return;
         }
+        Some("mcp") => finish(serve_agent()),
+        Some("key") => match std::env::args().nth(2).as_deref() {
+            Some("set") => finish(set_key()),
+            Some("clear") => finish(key::clear().map_err(|error| error.to_string())),
+            _ => finish(Err(format!("Say what to do with the key.\n\n{HELP}"))),
+        },
         Some("--help" | "-h") => {
             println!("{HELP}");
             return;

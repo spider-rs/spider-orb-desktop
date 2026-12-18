@@ -33,6 +33,21 @@ sessions cost credits. It can also list, steer and close the sessions you opened
 the window, and read their addresses and titles. Switch the API off when you are not
 using it.
 
+While the API is on, its port and token are also in the system keychain, where the app
+itself can find them when an agent starts it. They are removed when you switch it off. The
+app checks that it is your window that answers there before it sends an agent's calls.
+
+## AI agents
+
+An agent you connect with `spider-orb mcp` can open sessions on your key and drive them.
+It never receives the key. It can do what you could do in the remote browser, so look at
+what it asks for before you approve it, above all on a site where you are signed in.
+
+Text on a web page can be written to mislead an agent. The app tells the agent that page
+text is not yours and not to follow instructions in it, but it cannot make the agent
+obey. The text it reads leaves out what is in a password field. A screenshot shows the page
+as it is, so a password that a site displays can be seen there.
+
 ## What the app does not do
 
 The app collects no analytics, and it does not update itself. It makes one kind of
