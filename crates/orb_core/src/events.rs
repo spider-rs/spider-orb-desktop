@@ -9,7 +9,7 @@ use tokio::sync::mpsc;
 
 use crate::entry::{Entry, Pictures};
 use crate::errors::from_close;
-use crate::{LogKind, OrbError};
+use crate::{LogKind, OrbError, SessionState};
 
 /// The id of a metering question. It is far above any id the SDK counts up to, and
 /// is the same one the SDK's TypeScript client uses for this call.
@@ -147,7 +147,9 @@ pub(crate) fn intercept(entry: &Entry, text: &str) -> bool {
             return false;
         }
         let params = message.get("params").unwrap_or(&Value::Null);
-        if let Some(line) = captcha_line(method, params) {
+        let snapshot = entry.snapshot();
+        let loaded = snapshot.state == SessionState::Ready && !snapshot.title.trim().is_empty();
+        if let Some(line) = captcha_line(method, params, loaded) {
             entry.log(LogKind::Captcha, line);
         }
         return true;
@@ -178,7 +180,14 @@ pub(crate) fn decode(base64_text: &str) -> Option<Vec<u8>> {
         .ok()
 }
 
-fn captcha_line(method: &str, params: &Value) -> Option<String> {
+/// The words for one of the service's CAPTCHA messages. `loaded` is true when the
+/// session has a page up and no load running.
+///
+/// The service can take a page for a CAPTCHA when it is not one, then try to solve
+/// it and give up. So the first line says what the service saw, not that the page is
+/// a CAPTCHA, and a give-up on a page that has loaded reads as the end of the check,
+/// not as a failure.
+fn captcha_line(method: &str, params: &Value, loaded: bool) -> Option<String> {
     let kinds = params
         .get("types")
         .and_then(Value::as_array)
@@ -192,14 +201,17 @@ fn captcha_line(method: &str, params: &Value) -> Option<String> {
         .filter(|kinds| !kinds.is_empty());
     Some(match method {
         "Spider.captchaDetected" => match kinds {
-            Some(kinds) => format!("This page is showing a CAPTCHA ({kinds})."),
-            None => "This page is showing a CAPTCHA.".to_string(),
+            Some(kinds) => format!("Spider saw signs of a CAPTCHA ({kinds}) and is checking."),
+            None => "Spider saw signs of a CAPTCHA and is checking.".to_string(),
         },
         "Spider.captchaSolving" => match params.get("round").and_then(Value::as_u64) {
             Some(round) if round > 1 => format!("Solving the CAPTCHA, try {round}."),
             _ => "Solving the CAPTCHA.".to_string(),
         },
         "Spider.captchaSolved" => "The CAPTCHA is solved.".to_string(),
+        "Spider.captchaFailed" if loaded => {
+            "Spider stopped checking for a CAPTCHA. The page has loaded.".to_string()
+        }
         "Spider.captchaFailed" => match params.get("reason").and_then(Value::as_str) {
             // The service says this when it stops looking, whatever the cause, and a
             // page that is fine after all can be behind it.
@@ -240,10 +252,10 @@ mod tests {
 
     #[test]
     fn captcha_lines_read_plainly() {
-        let line = |method: &str, params: Value| captcha_line(method, &params);
+        let line = |method: &str, params: Value| captcha_line(method, &params, false);
         assert_eq!(
             line("Spider.captchaDetected", json!({"types": ["turnstile"]})).unwrap(),
-            "This page is showing a CAPTCHA (turnstile)."
+            "Spider saw signs of a CAPTCHA (turnstile) and is checking."
         );
         assert_eq!(
             line("Spider.captchaSolving", json!({"round": 2})).unwrap(),
@@ -266,6 +278,16 @@ mod tests {
             "The CAPTCHA was not solved. If the page looks right, carry on."
         );
         assert_eq!(line("Spider.somethingElse", json!({})), None);
+        // A give-up on a page that has loaded is the end of the check, not a failure.
+        assert_eq!(
+            captcha_line(
+                "Spider.captchaFailed",
+                &json!({"reason": "timed out"}),
+                true
+            )
+            .unwrap(),
+            "Spider stopped checking for a CAPTCHA. The page has loaded."
+        );
     }
 
     #[test]

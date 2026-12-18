@@ -522,7 +522,7 @@ fn what_the_service_says_becomes_log_lines() {
         &sessions,
         id,
         LogKind::Captcha,
-        "showing a CAPTCHA (turnstile)"
+        "signs of a CAPTCHA (turnstile)"
     ));
     assert!(log_has(
         &sessions,
@@ -558,8 +558,29 @@ fn what_the_service_says_becomes_log_lines() {
         .map(|line| line.text)
         .collect();
     assert_eq!(captcha.len(), 3);
-    assert!(captcha[0].contains("showing"));
+    assert!(captcha[0].contains("signs of"));
     assert!(captcha[2].contains("solved"));
+}
+
+/// The service can take a page for a CAPTCHA when it is not one, try to solve it and
+/// give up after the page has loaded. That reads as the end of a check, not a failure.
+#[test]
+fn a_captcha_given_up_on_a_page_that_loaded_is_not_a_failure() {
+    let (fixture, sessions, id) = ready();
+    until("the page title", || {
+        sessions
+            .get(id)
+            .is_some_and(|s| s.state == SessionState::Ready && !s.title.is_empty())
+    });
+    fixture.emit("Spider.captchaSolving", json!({"round": 1}));
+    fixture.emit(
+        "Spider.captchaFailed",
+        json!({"reason": "max rounds exceeded"}),
+    );
+    until("the end of the check", || {
+        log_has(&sessions, id, LogKind::Captcha, "The page has loaded")
+    });
+    assert!(!log_has(&sessions, id, LogKind::Captcha, "not solved"));
 }
 
 #[test]
