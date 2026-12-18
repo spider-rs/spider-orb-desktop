@@ -17,6 +17,7 @@ mod snippet;
 mod start;
 mod theme;
 mod toolbar;
+mod update;
 mod viewer;
 mod words;
 mod workspace;
@@ -36,6 +37,7 @@ actions!(
     orb,
     [
         About,
+        CheckForUpdates,
         PageTab,
         ChangeKey,
         CloseSession,
@@ -55,7 +57,9 @@ Usage: spider-orb              Open the window
        spider-orb key clear    Remove the stored API key
        spider-orb [--version] [--help]
 
-The API key is read from SPIDER_API_KEY, else from the system keychain.";
+The API key is read from SPIDER_API_KEY, else from the system keychain.
+The app checks GitHub for a new version every few hours. SPIDER_ORB_UPDATES=off
+turns that off.";
 
 /// Store the key that comes in on stdin, so that it is never on a command line.
 fn set_key() -> Result<(), String> {
@@ -94,10 +98,29 @@ fn finish(result: Result<(), String>) -> ! {
     std::process::exit(i32::from(result.is_err()));
 }
 
+/// Check for new versions, and put a ready one in place when the app quits.
+fn start_updates(cx: &mut App) {
+    if std::env::var("SPIDER_ORB_UPDATES").is_ok_and(|value| value == "off") {
+        return;
+    }
+    let Some(options) = orb_update::Options::for_app(env!("CARGO_PKG_VERSION")) else {
+        return;
+    };
+    let updater = orb_update::Updater::start(options);
+    let on_quit = updater.clone();
+    cx.on_app_quit(move |_| {
+        on_quit.install_on_quit();
+        async {}
+    })
+    .detach();
+    cx.set_global(update::AppUpdater(updater));
+}
+
 fn menus() -> Vec<Menu> {
     vec![
         Menu::new(APP_NAME).items([
             MenuItem::action(format!("About {APP_NAME}"), About),
+            MenuItem::action("Check for updates", CheckForUpdates),
             MenuItem::separator(),
             MenuItem::action("Change API key", ChangeKey),
             MenuItem::separator(),
@@ -238,6 +261,9 @@ fn main() {
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx| {
             gpui_component::init(cx);
+            if !taking_pictures {
+                start_updates(cx);
+            }
             // The session view closes every session when the app quits, whichever
             // way it quits.
             cx.on_action(|_: &Quit, cx| cx.quit());
@@ -259,6 +285,7 @@ mod tests {
     #[test]
     fn the_menus_are_the_app_s_file_and_view() {
         let names: Vec<String> = menus().iter().map(|menu| menu.name.to_string()).collect();
+        assert_eq!(menus()[0].items.len(), 6);
         assert_eq!(names, [APP_NAME, "File", "View"]);
     }
 }

@@ -2,6 +2,7 @@
 ; It installs for the current user, so it asks for no administrator.
 Unicode true
 !include "MUI2.nsh"
+!include "FileFunc.nsh"
 
 Name "Spider Orb"
 OutFile "${OUT}"
@@ -28,7 +29,36 @@ VIAddVersionKey "LegalCopyright" "MIT License"
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
 
+; The app runs this with /S /UPDATE when it updates itself, and adds /RESTART when the
+; person asked for the new version at once. The app may still be closing, and a copy
+; that an AI agent started may go on running, so the program is made free first.
+Function FreeProgram
+  StrCpy $R1 0
+  wait:
+    ClearErrors
+    Delete "$INSTDIR\spider-orb.exe"
+    IfErrors 0 done
+    IntOp $R1 $R1 + 1
+    IntCmp $R1 40 moved
+    Sleep 250
+    Goto wait
+  moved:
+    ; Still in use after ten seconds. A program in use can be renamed, and the app
+    ; deletes the old copy at a later start.
+    StrCpy $R1 0
+  name:
+    IntOp $R1 $R1 + 1
+    IfFileExists "$INSTDIR\.spider-orb.exe.old-$R1" name
+    Rename "$INSTDIR\spider-orb.exe" "$INSTDIR\.spider-orb.exe.old-$R1"
+  done:
+FunctionEnd
+
 Section
+  ${GetParameters} $R0
+  ClearErrors
+  ${GetOptions} $R0 "/UPDATE" $R2
+  IfErrors +2 0
+  Call FreeProgram
   SetOutPath "$INSTDIR"
   File "/oname=spider-orb.exe" "${PROGRAM}"
   WriteUninstaller "$INSTDIR\uninstall.exe"
@@ -42,11 +72,16 @@ Section
   WriteRegStr HKCU "${UNINSTALL}" "QuietUninstallString" '"$INSTDIR\uninstall.exe" /S'
   WriteRegDWORD HKCU "${UNINSTALL}" "NoModify" 1
   WriteRegDWORD HKCU "${UNINSTALL}" "NoRepair" 1
+  ClearErrors
+  ${GetOptions} $R0 "/RESTART" $R2
+  IfErrors +2 0
+  Exec '"$INSTDIR\spider-orb.exe"'
 SectionEnd
 
 ; Removes only what the installer wrote. The key in Credential Manager stays.
 Section "Uninstall"
   Delete "$INSTDIR\spider-orb.exe"
+  Delete "$INSTDIR\.spider-orb.exe.*"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
   Delete "$SMPROGRAMS\Spider Orb.lnk"

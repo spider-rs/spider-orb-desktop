@@ -10,6 +10,7 @@ use orb_core::key::Source;
 use orb_core::{Config, Sessions, links};
 
 use crate::start::{StartEvent, StartView};
+use crate::update;
 use crate::words::APP_NAME;
 use crate::workspace::{Workspace, WorkspaceEvent};
 
@@ -33,6 +34,13 @@ pub struct OrbApp {
     start: Option<Entity<StartView>>,
     _workspace_events: Option<Subscription>,
     _start_events: Option<Subscription>,
+    updater: Option<orb_update::Updater>,
+    /// The person asked for a check, so each step of it is shown.
+    asked_for_update: bool,
+    /// A status to draw in the title bar in place of the updater's, for pictures.
+    #[cfg(feature = "shots")]
+    pub update_preview: Option<orb_update::Status>,
+    _update_changes: Option<gpui::Task<()>>,
 }
 
 /// Run `run` on the root view whenever the action `A` is chosen, from the menu or
@@ -60,9 +68,41 @@ impl OrbApp {
             start: None,
             _workspace_events: None,
             _start_events: None,
+            updater: update::updater(cx),
+            asked_for_update: false,
+            _update_changes: None,
+            #[cfg(feature = "shots")]
+            update_preview: None,
         };
+        if let Some(updater) = this.updater.clone() {
+            let mut changes = updater.changes();
+            this._update_changes = Some(cx.spawn(async move |this, cx| {
+                while changes.changed().await.is_ok() {
+                    let settled = matches!(
+                        updater.status(),
+                        orb_update::Status::UpToDate | orb_update::Status::Failed(_)
+                    );
+                    if this.update(cx, |_, cx| cx.notify()).is_err() {
+                        break;
+                    }
+                    // What a check the person asked for came to stays a moment, then goes.
+                    if settled {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_secs(8))
+                            .await;
+                        let _ = this.update(cx, |this, cx| {
+                            this.asked_for_update = false;
+                            cx.notify();
+                        });
+                    }
+                }
+            }));
+        }
         let handle = window.window_handle();
         on_action::<crate::About>(cx, handle, |this, window, cx| this.about(window, cx));
+        on_action::<crate::CheckForUpdates>(cx, handle, |this, window, cx| {
+            this.check_for_updates(window, cx);
+        });
         on_action::<crate::ChangeKey>(cx, handle, |this, window, cx| {
             this.show_start(None, window, cx);
         });
@@ -175,8 +215,46 @@ impl OrbApp {
         cx.notify();
     }
 
+    fn check_for_updates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match &self.updater {
+            Some(updater) => {
+                self.asked_for_update = true;
+                updater.check_now();
+                cx.notify();
+            }
+            // Turned off, or a run that has no updater.
+            None => self.about(window, cx),
+        }
+    }
+
+    /// The title bar's line about a new version, when there is something to say.
+    fn update_line(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        #[cfg(feature = "shots")]
+        if let Some(status) = &self.update_preview {
+            return Some(update::title_line(status, |_, _| {}, cx));
+        }
+        let updater = self.updater.clone()?;
+        let status = updater.status();
+        if !update::worth_showing(&status, self.asked_for_update) {
+            return None;
+        }
+        let this = cx.weak_entity();
+        let restart = move |_: &mut Window, cx: &mut App| match updater.install_and_restart() {
+            Ok(()) => cx.quit(),
+            // The status says what went wrong. It is shown whoever started the check.
+            Err(_) => {
+                let _ = this.update(cx, |this, cx| {
+                    this.asked_for_update = true;
+                    cx.notify();
+                });
+            }
+        };
+        Some(update::title_line(&status, restart, cx))
+    }
+
     fn about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        window.open_dialog(cx, |dialog, _, cx| {
+        let updater = self.updater.clone();
+        window.open_dialog(cx, move |dialog, _, cx| {
             let muted = cx.theme().muted_foreground;
             dialog.title(format!("About {APP_NAME}")).child(
                 v_flex()
@@ -203,6 +281,11 @@ impl OrbApp {
                                     .href(links::PRICING)
                                     .child("Pricing"),
                             ),
+                    )
+                    .children(
+                        updater
+                            .as_ref()
+                            .map(|updater| update::about_part(updater, cx)),
                     ),
             )
         });
@@ -234,6 +317,7 @@ fn window_buttons() -> Option<gpui::Div> {
 
 impl Render for OrbApp {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let update_line = self.update_line(cx);
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         let body = match (&self.start, &self.workspace) {
@@ -246,7 +330,12 @@ impl Render for OrbApp {
             .bg(theme.background)
             .text_color(theme.foreground)
             // The title bar holds the name and nothing to type into.
-            .child(TitleBar::new().child(div().text_sm().text_color(muted).child(APP_NAME)))
+            .child(
+                TitleBar::new()
+                    .child(div().text_sm().text_color(muted).child(APP_NAME))
+                    .child(div().flex_1())
+                    .children(update_line),
+            )
             .children(window_buttons())
             .child(div().flex_1().min_h_0().child(body))
     }
