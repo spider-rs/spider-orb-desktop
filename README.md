@@ -4,8 +4,8 @@ A desktop app for [Spider](https://spider.cloud)'s remote browser. Open a sessio
 a cloud browser, watch the page as it loads, click and type in it, and take the same
 session into your own code.
 
-The browser runs on Spider. This app is the window: it is written in Rust, it is
-small, and you can read all of it.
+The browser runs on Spider. This app is the window onto it, written in Rust, and all
+of its source is in this repo.
 
 ![The session view](docs/session.png)
 
@@ -73,6 +73,15 @@ curl -s -X POST $ORB/v1/screenshot \
 | `POST /v1/sessions/{id}/navigate` | Load an address in a session |
 | `POST /v1/scrape` | Open, load, return the HTML, close |
 | `POST /v1/screenshot` | Open, load, return a PNG, close |
+
+### Without the window
+
+On a server, or in a script, run the same API with no window. It reads the key from
+`SPIDER_API_KEY`, then prints the address and the token.
+
+```bash
+SPIDER_API_KEY=your-key cargo run --release -p orb_api --example serve -- 7717
+```
 
 ## Build from source
 
