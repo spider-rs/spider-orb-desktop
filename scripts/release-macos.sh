@@ -55,7 +55,10 @@ fi
 if [ -n "${ORB_PROGRAM:-}" ]; then
   BUILT="$ORB_PROGRAM"
 else
-  MACOSX_DEPLOYMENT_TARGET="$MIN_MACOS" cargo build --release -p orb_app --target "$TARGET"
+  # Without this the program holds the build machine's home folder in every panic
+  # message, and with it the user's name.
+  RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$HOME=/build" \
+    MACOSX_DEPLOYMENT_TARGET="$MIN_MACOS" cargo build --release -p orb_app --target "$TARGET"
   # Cargo may put the program in a shared target directory, so ask it where.
   TARGET_DIR="$(cargo metadata --no-deps --format-version 1 \
     | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')"
@@ -63,6 +66,9 @@ else
 fi
 [ -x "$BUILT" ] || die "there is no program at $BUILT"
 [ "$("$BUILT" --version)" = "$APP_NAME $VERSION" ] || die "$BUILT is not version $VERSION"
+if strings "$BUILT" | grep -q '/Users/\|/home/'; then
+  die "$BUILT holds a home folder path; build it with --remap-path-prefix as this script does"
+fi
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/spider-orb-release.XXXXXX")"
 trap 'rm -r "$WORK"' EXIT
