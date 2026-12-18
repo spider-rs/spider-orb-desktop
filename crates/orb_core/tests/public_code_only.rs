@@ -3,7 +3,13 @@
 //! or this workspace.
 
 const LOCK: &str = include_str!("../../../Cargo.lock");
-const WORKSPACE: &[&str] = &["orb_api", "orb_app", "orb_core", "orb_fixture"];
+const WORKSPACE: &[&str] = &[
+    "orb_api",
+    "orb_app",
+    "orb_core",
+    "orb_fixture",
+    "orb_update",
+];
 const CRATES_IO: &str = "registry+https://github.com/rust-lang/crates.io-index";
 
 fn field<'a>(package: &'a str, name: &str) -> Option<&'a str> {

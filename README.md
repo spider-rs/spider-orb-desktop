@@ -32,6 +32,23 @@ The Mac downloads are signed and notarized. The Windows installer is not signed 
 Windows may ask before it runs. Linux needs a Vulkan graphics driver, and a Secret
 Service such as GNOME Keyring to keep your key.
 
+### Updates
+
+From version 0.2.0 the app updates itself. Every six hours it reads `latest.json` from
+the newest release on this repo. When that names a newer version, the app downloads the
+file for your system and checks its size and SHA-256 against the feed. On a Mac it also
+checks that Spider signed the new app. The update goes in when you quit, or at once when
+you click **Restart to update** in the title bar.
+
+The Mac app, the Windows installer and the AppImage update themselves. The `.deb` is
+updated by downloading the new one. Version 0.1.0 has no updater, so download 0.2.0 by
+hand once.
+
+The request goes to GitHub, and the only thing it says about the app is its version.
+To stop it, untick **Install updates by themselves** in About, or start the app with
+`SPIDER_ORB_UPDATES=off`.
+[docs/updates.md](docs/updates.md) has the details.
+
 ## What you can do
 
 - **Watch and drive a page.** The picture in the window is the remote page. Clicks,

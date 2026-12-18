@@ -4707,6 +4707,7 @@ dependencies = [
  "orb_api",
  "orb_core",
  "orb_fixture",
+ "orb_update",
  "rust-embed",
  "serde_json",
  "winresource",
@@ -4739,6 +4740,19 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "url",
+]
+
+[[package]]
+name = "orb_update"
+version = "0.2.0"
+dependencies = [
+ "arc-swap",
+ "dirs",
+ "reqwest",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]
