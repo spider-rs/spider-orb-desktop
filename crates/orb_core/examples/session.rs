@@ -89,12 +89,19 @@ fn main() {
         }
         sessions.send(id, Command::SetLive(false));
 
-        for request in [Request::Html, Request::Screenshot, Request::Scrape] {
+        for request in [
+            Request::Html,
+            Request::Screenshot,
+            Request::Look,
+            Request::Scrape,
+        ] {
             let name = format!("{request:?}");
             match sessions.request(id, request).await {
                 Ok(Reply::Html(html)) => println!("{name}: {} bytes", html.len()),
-                Ok(Reply::Screenshot(png)) => println!("{name}: {} bytes", png.len()),
-                Ok(Reply::Scrape(data)) => println!("{name}: {data}"),
+                Ok(Reply::Screenshot(bytes) | Reply::View(bytes)) => {
+                    println!("{name}: {} bytes", bytes.len())
+                }
+                Ok(Reply::Scrape(data) | Reply::Look(data)) => println!("{name}: {data}"),
                 Err(error) => println!("{name} failed: {error}"),
             }
         }

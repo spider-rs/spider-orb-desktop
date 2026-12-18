@@ -22,11 +22,11 @@ Sessions use credits from your Spider account. See [pricing](https://spider.clou
 
 | System | File |
 |---|---|
-| macOS 13 or later, Apple silicon | `Spider-Orb-0.1.0-arm64.dmg` |
-| macOS 13 or later, Intel | `Spider-Orb-0.1.0-x86_64.dmg` |
-| Windows 10 or later, x64 | `Spider-Orb-0.1.0-x64-setup.exe` |
-| Linux x64, any distribution with glibc 2.35 or later | `Spider-Orb-0.1.0-x86_64.AppImage` |
-| Debian 12, Ubuntu 22.04 or later, x64 | `Spider-Orb-0.1.0-amd64.deb` |
+| macOS 13 or later, Apple silicon | `Spider-Orb-0.2.0-arm64.dmg` |
+| macOS 13 or later, Intel | `Spider-Orb-0.2.0-x86_64.dmg` |
+| Windows 10 or later, x64 | `Spider-Orb-0.2.0-x64-setup.exe` |
+| Linux x64, any distribution with glibc 2.35 or later | `Spider-Orb-0.2.0-x86_64.AppImage` |
+| Debian 12, Ubuntu 22.04 or later, x64 | `Spider-Orb-0.2.0-amd64.deb` |
 
 The Mac downloads are signed and notarized. The Windows installer is not signed yet, so
 Windows may ask before it runs. Linux needs a Vulkan graphics driver, and a Secret
@@ -47,6 +47,41 @@ Service such as GNOME Keyring to keep your key.
   or Go for the [spider-browser](https://github.com/spider-rs/spider-browser) SDK.
 - **Call it over HTTP.** Switch on the local API and any program on your computer can
   open sessions through the app.
+
+## Use it from an AI agent
+
+Spider Orb speaks the [Model Context Protocol](https://modelcontextprotocol.io), so an
+agent can open a page, read it, click, type and scroll. Save your key in the app first,
+then add it to Claude Code:
+
+```bash
+# macOS
+claude mcp add spider-orb -- "/Applications/Spider Orb.app/Contents/MacOS/spider-orb" mcp
+```
+
+The app's local API tab shows this command for your system. Any other MCP client can run
+the same program with `mcp` after it.
+
+To watch the agent work, open the app and switch on the local API. Its sessions then open
+in the window. With the window closed or the local API off, they run with no window, and
+they close when the agent quits.
+
+| Tool | What it does |
+|---|---|
+| `open_session`, `close_session`, `list_sessions` | Start, end and list browsers |
+| `navigate`, `go_back` | Move between pages |
+| `read_page` | Read the text, and the links, buttons and fields in view with their positions |
+| `screenshot` | See the part of the page in view |
+| `click`, `type_text`, `press_key`, `scroll` | Act on the page |
+
+An open session uses credits from your Spider account, whoever opened it.
+
+You can store the key without the window too. The program reads it from stdin, so it
+stays off the command line:
+
+```bash
+spider-orb key set < key.txt
+```
 
 ## The local API
 
@@ -85,6 +120,7 @@ curl -s -X POST $ORB/v1/screenshot \
 | `POST /v1/sessions/{id}/navigate` | Load an address in a session |
 | `POST /v1/scrape` | Open, load, return the HTML, close |
 | `POST /v1/screenshot` | Open, load, return a PNG, close |
+| `POST /mcp` | Take a Model Context Protocol message |
 
 ### Without the window
 

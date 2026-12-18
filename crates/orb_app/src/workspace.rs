@@ -159,6 +159,7 @@ impl Workspace {
             }),
             cx.on_app_quit(|this, _| {
                 this.sessions.close_all();
+                this.local = LocalPanel::default();
                 async {}
             }),
         ];
@@ -212,6 +213,13 @@ impl Workspace {
                 }
                 Update::Log(id) if self.selected == Some(id) => {
                     self.log_scroll.scroll_to_bottom();
+                }
+                // A program opened it through the local API. With nothing else on
+                // show, the person sees it at once.
+                Update::Opened(id)
+                    if self.selected.is_none() && self.sessions.get(id).is_some() =>
+                {
+                    self.select(id, window, cx);
                 }
                 Update::Removed(id) if self.selected == Some(id) => {
                     self.selected = None;

@@ -191,6 +191,7 @@ fn a_missing_or_wrong_token_is_401_on_every_route() {
         ("POST", "/v1/sessions/1/navigate"),
         ("POST", "/v1/scrape"),
         ("POST", "/v1/screenshot"),
+        ("POST", "/mcp"),
         ("GET", "/nothing/here"),
         ("OPTIONS", "/v1/sessions"),
     ];
@@ -559,4 +560,161 @@ fn shutdown_stops_the_listener() {
     assert!(TcpStream::connect_timeout(&addr, Duration::from_millis(500)).is_err());
     // The sessions outlive the API.
     assert!(sessions.open(SessionOptions::default()).is_ok());
+}
+
+/// Send one MCP message and hand back its result.
+fn mcp(rig: &Rig, method: &str, params: Value) -> Value {
+    let answer = rig.post(
+        "/mcp",
+        json!({ "jsonrpc": "2.0", "id": 5, "method": method, "params": params }),
+    );
+    assert_eq!(answer.status, 200);
+    assert_eq!(answer.json()["id"], 5);
+    answer.json()
+}
+
+fn tool(rig: &Rig, name: &str, arguments: Value) -> Value {
+    let answer = mcp(
+        rig,
+        "tools/call",
+        json!({ "name": name, "arguments": arguments }),
+    );
+    answer["result"].clone()
+}
+
+fn text(result: &Value) -> &str {
+    assert_ne!(result["isError"], true, "{result}");
+    result["content"][0]["text"].as_str().unwrap()
+}
+
+#[test]
+fn mcp_is_behind_the_same_guards() {
+    let rig = Rig::new();
+    let ping = json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" });
+    let mut page = rig.call("POST", "/mcp");
+    page.host = Some("evil.example:80".into());
+    page.body = Some(ping.clone());
+    assert_eq!(rig.send(page).status, 403);
+    let mut wrong = rig.call("POST", "/mcp");
+    wrong.token = Some("0".repeat(64));
+    wrong.body = Some(ping.clone());
+    assert_eq!(rig.send(wrong).status, 401);
+
+    let mut origin = rig.call("POST", "/mcp");
+    origin.extra = vec![("Origin", "https://evil.example")];
+    origin.body = Some(ping);
+    let answer = rig.send(origin);
+    assert_eq!(answer.status, 200);
+    assert!(answer.header("access-control-allow-origin").is_none());
+    // This server starts no stream of its own, and says so as the protocol asks.
+    assert_eq!(rig.get("/mcp").status, 405);
+}
+
+#[test]
+fn mcp_says_hello_and_lists_its_tools() {
+    let rig = Rig::new();
+    let hello = mcp(
+        &rig,
+        "initialize",
+        json!({ "protocolVersion": "2025-03-26" }),
+    );
+    assert_eq!(hello["result"]["protocolVersion"], "2025-03-26");
+    assert_eq!(hello["result"]["serverInfo"]["name"], "spider-orb");
+    let newer = mcp(
+        &rig,
+        "initialize",
+        json!({ "protocolVersion": "2099-01-01" }),
+    );
+    assert_eq!(newer["result"]["protocolVersion"], "2025-06-18");
+
+    let note = rig.post(
+        "/mcp",
+        json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+    );
+    assert_eq!(note.status, 202);
+    assert!(note.body.is_empty());
+
+    let tools = mcp(&rig, "tools/list", json!({}));
+    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 11);
+    assert_eq!(mcp(&rig, "nothing", json!({}))["error"]["code"], -32601);
+}
+
+#[test]
+fn an_agent_opens_reads_acts_and_closes() {
+    let rig = Rig::new();
+    rig.fixture.page(
+        "https://example.com/",
+        Page::new("Home").link(100.0, 40.0, 60.0, 20.0, "https://example.com/item"),
+    );
+    let opened = tool(&rig, "open_session", json!({ "url": "example.com/" }));
+    let opened = text(&opened);
+    assert!(opened.contains("Session 1 is open."), "{opened}");
+    assert!(
+        opened.contains("at 130,50, goes to https://example.com/item"),
+        "{opened}"
+    );
+    assert!(opened.contains("The text of Home"), "{opened}");
+
+    // The click lands on the link, and the answer is the page it led to.
+    let clicked = tool(&rig, "click", json!({ "session": 1, "x": 130, "y": 50 }));
+    assert!(text(&clicked).contains("Title: Item"));
+    let back = tool(&rig, "go_back", json!({ "session": 1 }));
+    assert!(text(&back).contains("Title: Home"));
+    let first = tool(&rig, "go_back", json!({ "session": 1 }));
+    assert_eq!(first["isError"], true);
+    assert_eq!(
+        first["content"][0]["text"],
+        "There is no page to go back to."
+    );
+
+    tool(
+        &rig,
+        "type_text",
+        json!({ "session": 1, "text": "shoes", "x": 5, "y": 6, "enter": true }),
+    );
+    assert_eq!(rig.fixture.calls_to("Input.insertText")[0]["text"], "shoes");
+    assert_eq!(
+        rig.fixture.calls_to("Input.dispatchKeyEvent")[0]["key"],
+        "Enter"
+    );
+    tool(&rig, "scroll", json!({ "session": 1, "dy": 400 }));
+    let wheel = rig.fixture.calls_to("Input.dispatchMouseEvent");
+    assert_eq!(wheel.last().unwrap()["deltaY"], 400.0);
+
+    let picture = tool(&rig, "screenshot", json!({ "session": 1 }));
+    assert_eq!(picture["content"][0]["mimeType"], "image/jpeg");
+    assert_eq!(picture["content"][0]["data"], orb_fixture::JPEG_BASE64);
+
+    assert!(text(&tool(&rig, "list_sessions", json!({}))).contains("Session 1, ready: Home"));
+    tool(&rig, "close_session", json!({ "session": 1 }));
+    assert!(rig.sessions.list().is_empty());
+}
+
+#[test]
+fn an_agent_is_told_what_went_wrong() {
+    let rig = Rig::new();
+    let lost = tool(&rig, "open_session", json!({ "url": "nowhere.invalid" }));
+    assert_eq!(lost["isError"], true);
+    assert!(
+        lost["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("did not load")
+    );
+    assert!(rig.sessions.list().is_empty());
+
+    let nobody = tool(&rig, "click", json!({ "session": 9, "x": 1, "y": 1 }));
+    assert_eq!(nobody["content"][0]["text"], "There is no session 9.");
+    for (name, arguments) in [
+        ("click", json!({ "session": 1, "x": "left", "y": 1 })),
+        ("read_page", json!({})),
+        ("fly", json!({})),
+    ] {
+        let answer = mcp(
+            &rig,
+            "tools/call",
+            json!({ "name": name, "arguments": arguments }),
+        );
+        assert_eq!(answer["error"]["code"], -32602, "{name}");
+    }
 }

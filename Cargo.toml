@@ -3,7 +3,7 @@ members = ["crates/*"]
 resolver = "2"
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 publish = false
 license = "MIT"
@@ -29,7 +29,7 @@ keyring = "4"
 arc-swap = "1"
 dashmap = "6"
 getrandom = "0.3"
-hyper = { version = "1", features = ["http1", "server"] }
+hyper = { version = "1", features = ["client", "http1", "server"] }
 hyper-util = { version = "0.1", features = ["service", "tokio"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 gpui = "=0.3.0"

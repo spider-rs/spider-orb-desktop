@@ -97,6 +97,26 @@ impl Tab {
                     Ok(json!({ "frameId": FRAME, "loaderId": "fixture-loader" }))
                 }
             }
+            "Page.getNavigationHistory" => {
+                let entries: Vec<Value> = self
+                    .history
+                    .iter()
+                    .enumerate()
+                    .map(|(id, url)| json!({ "id": id, "url": url, "title": "" }))
+                    .collect();
+                Ok(json!({ "currentIndex": self.at, "entries": entries }))
+            }
+            "Page.navigateToHistoryEntry" => {
+                let id = params.get("entryId").and_then(Value::as_u64);
+                match id.filter(|id| (*id as usize) < self.history.len()) {
+                    Some(id) => {
+                        self.at = id as usize;
+                        self.loaded(&mut events);
+                        Ok(json!({}))
+                    }
+                    None => Err("No entry with passed id"),
+                }
+            }
             "Page.reload" => {
                 self.loaded(&mut events);
                 Ok(json!({}))
@@ -194,25 +214,41 @@ impl Tab {
         if expression.contains("JSON.stringify([location.href") {
             return text(json!([self.url(), page.title]).to_string());
         }
+        // `look.js` in orb_core.
+        if expression.contains("elementFromPoint") {
+            let elements: Vec<Value> = page
+                .links
+                .iter()
+                .map(|link| {
+                    json!({
+                        "kind": "link",
+                        "name": link.href,
+                        "value": "",
+                        "href": link.href,
+                        "x": link.x + link.width / 2.0,
+                        "y": link.y + link.height / 2.0,
+                    })
+                })
+                .collect();
+            return text(
+                json!({
+                    "url": self.url(),
+                    "title": page.title,
+                    "width": self.viewport.0,
+                    "height": self.viewport.1,
+                    "scroll": 0,
+                    "length": self.viewport.1,
+                    "elements": elements,
+                    "text": format!("The text of {}", page.title),
+                })
+                .to_string(),
+            );
+        }
         if expression.contains("outerHTML") {
             return text(page.html);
         }
         if expression.contains("document.readyState") {
             return text("complete".to_string());
-        }
-        if expression.contains("history.back()") {
-            if self.at > 0 {
-                self.at -= 1;
-                self.loaded(events);
-            }
-            return json!({ "type": "undefined" });
-        }
-        if expression.contains("history.forward()") {
-            if self.at + 1 < self.history.len() {
-                self.at += 1;
-                self.loaded(events);
-            }
-            return json!({ "type": "undefined" });
         }
         if expression.contains("location.reload()") {
             self.loaded(events);

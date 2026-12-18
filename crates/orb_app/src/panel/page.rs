@@ -43,12 +43,15 @@ impl PageResult {
         };
         match reply {
             Ok(Reply::Html(html)) => text("HTML", html),
-            Ok(Reply::Scrape(data)) => text(
+            Ok(Reply::Scrape(data) | Reply::Look(data)) => text(
                 "Data",
                 serde_json::to_string_pretty(&data).unwrap_or_else(|_| data.to_string()),
             ),
             Ok(Reply::Screenshot(png)) => {
                 PageResult::Screenshot(Arc::new(Image::from_bytes(ImageFormat::Png, png)))
+            }
+            Ok(Reply::View(jpeg)) => {
+                PageResult::Screenshot(Arc::new(Image::from_bytes(ImageFormat::Jpeg, jpeg)))
             }
             Err(error) => PageResult::Failed(error.to_string().into()),
         }
@@ -97,8 +100,8 @@ impl Workspace {
         self.clear_page_result(cx);
         self.page.busy = Some(match request {
             Request::Html => "Getting the HTML",
-            Request::Screenshot => "Taking a screenshot",
-            Request::Scrape => "Extracting data",
+            Request::Screenshot | Request::View => "Taking a screenshot",
+            Request::Scrape | Request::Look => "Extracting data",
         });
         let run = self.page.run;
         let reply = self.sessions.request(id, request);

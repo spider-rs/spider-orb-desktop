@@ -12,6 +12,8 @@ pub const ENV: &str = "SPIDER_API_KEY";
 /// The keychain entry's service and account names.
 pub const SERVICE: &str = "cloud.spider.orb";
 pub const ACCOUNT: &str = "api-key";
+/// The entry that tells `spider-orb mcp` how to reach the open window.
+const WINDOW: &str = "local-api";
 
 /// Where a key came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,7 +24,7 @@ pub enum Source {
 
 /// The key to use, and where it came from. `None` when the person has not given one.
 pub fn load() -> Option<(String, Source)> {
-    load_from(std::env::var(ENV).ok(), &Keychain)
+    load_from(std::env::var(ENV).ok(), &Keychain(ACCOUNT))
 }
 
 /// Tidy what a person pasted: trim it, and drop a leading `Bearer `. `None` when
@@ -56,12 +58,36 @@ pub fn clean(pasted: &str) -> Option<String> {
 
 /// Store the key in the keychain, replacing any that is there.
 pub fn save(key: &str) -> Result<(), OrbError> {
-    save_to(&Keychain, key)
+    save_to(&Keychain(ACCOUNT), key)
 }
 
 /// Remove the stored key. Not an error when there is none.
 pub fn clear() -> Result<(), OrbError> {
-    clear_from(&Keychain)
+    clear_from(&Keychain(ACCOUNT))
+}
+
+/// Leave word of the window's local API, its port and token, for the same program when
+/// an agent starts it. The keychain keeps the token out of every file.
+pub fn share_window(port: u16, token: &str) -> Result<(), OrbError> {
+    Keychain(WINDOW)
+        .set(&format!("{port} {token}"))
+        .map_err(OrbError::Other)
+}
+
+/// The port and token of the window's local API, if a window left word of one. It may
+/// have stopped since.
+pub fn window() -> Option<(u16, String)> {
+    window_from(&Keychain(WINDOW).get().ok().flatten()?)
+}
+
+/// Take back what [`share_window`] left.
+pub fn forget_window() {
+    let _ = Keychain(WINDOW).delete();
+}
+
+fn window_from(stored: &str) -> Option<(u16, String)> {
+    let (port, token) = stored.split_once(' ')?;
+    Some((port.parse().ok()?, token.to_string()))
 }
 
 /// A place a key can be kept. The real one is the system keychain; tests use one in
@@ -75,18 +101,18 @@ trait Store {
 }
 
 /// Keychain Services on macOS, the Credential Manager on Windows and the Secret
-/// Service on Linux, as `keyring` picks them.
-struct Keychain;
+/// Service on Linux, as `keyring` picks them. It holds the entry's account name.
+struct Keychain(&'static str);
 
 impl Keychain {
-    fn entry() -> Result<keyring::Entry, String> {
-        keyring::Entry::new(SERVICE, ACCOUNT).map_err(|error| error.to_string())
+    fn entry(&self) -> Result<keyring::Entry, String> {
+        keyring::Entry::new(SERVICE, self.0).map_err(|error| error.to_string())
     }
 }
 
 impl Store for Keychain {
     fn get(&self) -> Result<Option<String>, String> {
-        match Self::entry()?.get_password() {
+        match self.entry()?.get_password() {
             Ok(key) => Ok(Some(key)),
             Err(keyring::Error::NoEntry) => Ok(None),
             Err(error) => Err(error.to_string()),
@@ -94,13 +120,13 @@ impl Store for Keychain {
     }
 
     fn set(&self, key: &str) -> Result<(), String> {
-        Self::entry()?
+        self.entry()?
             .set_password(key)
             .map_err(|error| error.to_string())
     }
 
     fn delete(&self) -> Result<(), String> {
-        match Self::entry()?.delete_credential() {
+        match self.entry()?.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(error) => Err(error.to_string()),
         }
@@ -208,6 +234,14 @@ mod tests {
             load_from(Some("  ".into()), &store),
             Some(("sk-stored".into(), Source::Keychain))
         );
+    }
+
+    #[test]
+    fn a_window_is_a_port_and_a_token() {
+        assert_eq!(window_from("7717 abc"), Some((7717, "abc".into())));
+        for broken in ["", "7717", "x abc", "99999 abc"] {
+            assert_eq!(window_from(broken), None, "{broken}");
+        }
     }
 
     #[test]
