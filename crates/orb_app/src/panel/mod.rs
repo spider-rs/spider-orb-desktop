@@ -6,8 +6,8 @@ mod local;
 mod page;
 
 use gpui::{
-    AnyElement, App, Context, Div, IntoElement, ParentElement as _, SharedString, Styled as _,
-    Window, div, px,
+    AnyElement, App, Context, Div, InteractiveElement as _, IntoElement, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 use gpui_component::tab::TabBar;
 use gpui_component::{ActiveTheme as _, Sizable as _, v_flex};
@@ -44,20 +44,43 @@ impl PanelTab {
     }
 }
 
-/// Text in the fixed-width face, on the ground the site puts under code. Lines keep
-/// their breaks and wrap inside the panel.
-pub(crate) fn code_block(text: impl Into<SharedString>, cx: &App) -> Div {
+/// The box both kinds of fixed-width text sit in, on the ground the site puts
+/// under code.
+fn mono_box(cx: &App) -> Div {
     let theme = cx.theme();
     div()
         .w_full()
-        .p_2()
         .rounded(theme.radius)
         .border_1()
         .border_color(theme.border)
         .bg(theme.muted)
         .font_family(theme.mono_font_family.clone())
         .text_xs()
-        .child(text.into())
+}
+
+/// Code in the fixed-width face. Lines keep their breaks and are never wrapped,
+/// since a wrapped line of code reads as two. A long line scrolls sideways.
+pub(crate) fn code_block(id: &'static str, text: impl Into<SharedString>, cx: &App) -> Div {
+    let text: SharedString = text.into();
+    // A last line break would draw as an empty line.
+    let text: SharedString = match text.trim_end() {
+        trimmed if trimmed.len() == text.len() => text,
+        trimmed => trimmed.to_owned().into(),
+    };
+    mono_box(cx).child(
+        div()
+            .id(id)
+            .p_2()
+            .overflow_x_scroll()
+            .whitespace_nowrap()
+            .child(text),
+    )
+}
+
+/// One value in the fixed-width face, such as an address or a token. It wraps, so
+/// all of it can be read at once.
+pub(crate) fn value_block(text: impl Into<SharedString>, cx: &App) -> Div {
+    mono_box(cx).p_2().child(text.into())
 }
 
 /// A quiet line for a tab that has nothing to show yet.
@@ -90,11 +113,16 @@ impl Workspace {
         };
         v_flex()
             .flex_shrink_0()
-            .w(px(348.))
+            .w(px(if crate::workspace::is_narrow(window) {
+                300.
+            } else {
+                400.
+            }))
             .border_l_1()
             .border_color(border)
             .child(
                 TabBar::new("panel-tabs")
+                    .px_2()
                     .underline()
                     .small()
                     .selected_index(selected)

@@ -98,9 +98,49 @@ pub fn key_command(key: &str, typed: Option<&str>, shortcut: bool) -> Option<Com
         .then(|| Command::Type(text.to_owned()))
 }
 
+/// The narrowest page the remote browser is asked for. Sites lay themselves out by
+/// width, so a small window still gets the layout a desktop browser would.
+pub const PAGE_WIDTH: f64 = 1280.;
+const PAGE_HEIGHT: (f64, f64) = (320., 4000.);
+
+/// The size to ask the remote browser for so that its picture fills `area` with no
+/// bars: the area's own shape, at least [`PAGE_WIDTH`] wide. `None` when the area
+/// has no size yet.
+pub fn page_size(area: Area) -> Option<(u32, u32)> {
+    if area.width < 1. || area.height < 1. {
+        return None;
+    }
+    let scale = (PAGE_WIDTH / area.width).max(1.);
+    let width = (area.width * scale).round();
+    let height = (area.height * scale)
+        .round()
+        .clamp(PAGE_HEIGHT.0, PAGE_HEIGHT.1);
+    Some((width as u32, height as u32))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_page_takes_the_shape_of_its_area() {
+        let area = |width, height| Area {
+            x: 232.,
+            y: 78.,
+            width,
+            height,
+        };
+        // Narrower than a desktop page: keep the width, and match the shape.
+        assert_eq!(page_size(area(640., 700.)), Some((1280, 1400)));
+        // Wider: one page pixel for each window pixel.
+        assert_eq!(page_size(area(1600., 900.)), Some((1600, 900)));
+        // The picture then fits with nothing left over.
+        let fit = fit(area(640., 700.), 1280, 1400).unwrap();
+        assert_eq!(fit.drawn, area(640., 700.));
+        // A sliver of an area does not ask for an endless page.
+        assert_eq!(page_size(area(100., 2000.)), Some((1280, 4000)));
+        assert_eq!(page_size(area(0., 700.)), None);
+    }
 
     const AREA: Area = Area {
         x: 100.,

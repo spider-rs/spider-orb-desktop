@@ -6,7 +6,7 @@
 //! only place a colour is chosen.
 
 use gpui::{App, Hsla, Window, hsla};
-use gpui_component::{ActiveTheme as _, Theme};
+use gpui_component::{ActiveTheme as _, Theme, ThemeMode};
 
 /// One colour as the site's CSS gives it.
 #[derive(Clone, Copy)]
@@ -62,10 +62,15 @@ const LIGHT: Tokens = Tokens {
     warning: Hsl(32., 90., 30.),
 };
 
-/// Match the system's light or dark setting and lay the brand's colours over it.
-/// Called when the window opens and again whenever the system setting changes.
-pub fn follow_system(window: &mut Window, cx: &mut App) {
-    Theme::sync_system_appearance(Some(window), cx);
+/// Lay the brand's colours over one scheme: with `None` whichever the system is in,
+/// which is what the app does, or the one named, which only pictures of the window
+/// do. Called when the window opens and again whenever the system setting changes.
+pub fn apply(dark: Option<bool>, window: &mut Window, cx: &mut App) {
+    match dark {
+        None => Theme::sync_system_appearance(Some(window), cx),
+        Some(true) => Theme::change(ThemeMode::Dark, Some(window), cx),
+        Some(false) => Theme::change(ThemeMode::Light, Some(window), cx),
+    }
     let tokens = if cx.theme().is_dark() { &DARK } else { &LIGHT };
     let background = tokens.background.colour();
     let foreground = tokens.foreground.colour();

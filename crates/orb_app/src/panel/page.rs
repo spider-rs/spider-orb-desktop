@@ -66,6 +66,14 @@ pub struct PagePanel {
     run: u64,
 }
 
+impl PagePanel {
+    /// True once a request has been answered.
+    #[cfg(feature = "shots")]
+    pub(crate) fn has_result(&self) -> bool {
+        self.result.is_some()
+    }
+}
+
 /// Where "Save as" starts: the Downloads folder if there is one, else the home folder.
 fn save_folder() -> PathBuf {
     let home = std::env::home_dir().unwrap_or_default();
@@ -84,7 +92,7 @@ impl Workspace {
         self.page.run += 1;
     }
 
-    fn run_request(&mut self, request: Request, cx: &mut Context<Self>) {
+    pub(crate) fn run_request(&mut self, request: Request, cx: &mut Context<Self>) {
         let Some(id) = self.selected else { return };
         self.clear_page_result(cx);
         self.page.busy = Some(match request {
@@ -175,7 +183,7 @@ impl Workspace {
                                     .value(full.clone()),
                             ),
                     )
-                    .child(code_block(shown.clone(), cx))
+                    .child(code_block("result-text", shown.clone(), cx))
                     .into_any_element(),
             ),
             Some(PageResult::Screenshot(image)) => Some(

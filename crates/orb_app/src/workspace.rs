@@ -5,8 +5,9 @@
 //! in a file of its own: `toolbar`, `rail`, `viewer` and `panel`.
 
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui::{
     AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _, IntoElement,
@@ -22,7 +23,7 @@ use orb_core::{
 };
 
 use crate::address;
-use crate::input_map::Area;
+use crate::input_map::{self, Area};
 use crate::new_session::{FormEvent, NewSessionForm};
 use crate::panel::{LocalPanel, PagePanel, PanelTab};
 use crate::picture::{self, Picture};
@@ -53,6 +54,11 @@ pub struct Workspace {
     pub(crate) picture_area: Rc<Cell<Option<Area>>>,
     pub(crate) hovered_at: Instant,
     window_active: bool,
+    /// The page size each session was last asked for.
+    sized: HashMap<SessionId, (u32, u32)>,
+    /// The size about to be asked for, once the area has stopped changing.
+    size_wanted: Option<(SessionId, (u32, u32))>,
+    _resize: Task<()>,
 
     // The side panel.
     pub(crate) tab: PanelTab,
@@ -74,6 +80,33 @@ pub fn neighbour(ids: &[SessionId], removed: SessionId) -> Option<SessionId> {
         .or_else(|| at.checked_sub(1).and_then(|before| ids.get(before)))
         .copied()
 }
+
+/// Whether the window is in front. A run that takes pictures shows no window, and
+/// its sessions must stay live all the same.
+fn is_active(window: &Window) -> bool {
+    cfg!(feature = "shots") || window.is_window_active()
+}
+
+/// The address to show for a session: where it is, or until it has loaded a page,
+/// where it was opened.
+fn shown_address(session: &SessionSnapshot) -> String {
+    if session.url.trim().is_empty() {
+        session.options.url.clone().unwrap_or_default()
+    } else {
+        session.url.clone()
+    }
+}
+
+/// Below this width the rail and the side panel give some of their room to the page.
+const NARROW: f32 = 1100.;
+
+/// True when the window is too narrow for the side columns at their full width.
+pub(crate) fn is_narrow(window: &Window) -> bool {
+    window.viewport_size().width < px(NARROW)
+}
+
+/// How long the picture's area must hold still before the page is resized to it.
+const RESIZE_PAUSE: Duration = Duration::from_millis(250);
 
 /// True while a session can still be told to start or stop its pictures.
 fn takes_commands(state: &SessionState) -> bool {
@@ -122,7 +155,7 @@ impl Workspace {
                 this.open_from_form(window, cx);
             }),
             cx.observe_window_activation(window, |this, window, cx| {
-                this.set_window_active(window.is_window_active(), cx);
+                this.set_window_active(is_active(window), cx);
             }),
             cx.on_app_quit(|this, _| {
                 this.sessions.close_all();
@@ -143,7 +176,10 @@ impl Workspace {
             decoding: false,
             picture_area: Rc::new(Cell::new(None)),
             hovered_at: Instant::now(),
-            window_active: window.is_window_active(),
+            window_active: is_active(window),
+            sized: HashMap::new(),
+            size_wanted: None,
+            _resize: Task::ready(()),
             tab: PanelTab::Activity,
             log_scroll: ScrollHandle::new(),
             page: PagePanel::default(),
@@ -244,13 +280,48 @@ impl Workspace {
     /// Write the selected session's address into the field, unless the person is
     /// typing there.
     fn show_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let url = self.current().map(|s| s.url).unwrap_or_default();
+        let url = self
+            .current()
+            .map(|s| shown_address(&s))
+            .unwrap_or_default();
         if url == self.address_shown || self.address.focus_handle(cx).is_focused(window) {
             return;
         }
         self.address_shown.clone_from(&url);
         self.address
             .update(cx, |input, cx| input.set_value(url, window, cx));
+    }
+
+    /// Ask the selected session for a page the shape of the picture's area, so the
+    /// picture fills it. Waits until the area has stopped changing, since a window
+    /// being dragged to a new size passes through many.
+    fn match_page_size(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.selected else { return };
+        if !self.sessions.get(id).is_some_and(|s| s.state.is_open()) {
+            return;
+        }
+        let Some(size) = self.picture_area.get().and_then(input_map::page_size) else {
+            return;
+        };
+        let wanted = (id, size);
+        if self.sized.get(&id) == Some(&size) || self.size_wanted == Some(wanted) {
+            return;
+        }
+        self.size_wanted = Some(wanted);
+        // Replacing the task drops the wait for a size that is no longer wanted.
+        self._resize = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(RESIZE_PAUSE).await;
+            let _ = this.update(cx, |this, _| {
+                if this.size_wanted.take() != Some(wanted) {
+                    return;
+                }
+                if this.sessions.get(id).is_some_and(|s| s.state.is_open()) {
+                    let (width, height) = size;
+                    this.sessions.send(id, Command::Resize { width, height });
+                    this.sized.insert(id, size);
+                }
+            });
+        });
     }
 
     // Which session is live. Only the selected one is, and only while the window is
@@ -296,7 +367,10 @@ impl Workspace {
         self.drop_picture(window, cx);
         self.clear_page_result(cx);
         self.address_shown.clear();
-        let url = self.current().map(|s| s.url).unwrap_or_default();
+        let url = self
+            .current()
+            .map(|s| shown_address(&s))
+            .unwrap_or_default();
         self.address_shown.clone_from(&url);
         self.address
             .update(cx, |input, cx| input.set_value(url, window, cx));
@@ -356,6 +430,7 @@ impl Workspace {
         let ids: Vec<SessionId> = self.sessions.list().iter().map(|s| s.id).collect();
         let next = neighbour(&ids, id);
         self.sessions.remove(id);
+        self.sized.retain(|sized, _| *sized != id);
         if self.selected == Some(id) {
             self.selected = None;
             self.drop_picture(window, cx);
@@ -446,6 +521,7 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.match_page_size(cx);
         let list = self.sessions.list();
         let current = self
             .selected
@@ -461,12 +537,16 @@ impl Render for Workspace {
                     .flex_1()
                     .min_h_0()
                     .items_stretch()
-                    .child(self.rail(&list, cx))
+                    .child(self.rail(&list, is_narrow(window), cx))
                     .child(self.viewer(current.as_ref(), cx))
                     .child(self.panel(current.as_ref(), window, cx)),
             )
     }
 }
+
+#[cfg(test)]
+#[path = "workspace_tests.rs"]
+mod window_tests;
 
 #[cfg(test)]
 mod tests {

@@ -52,7 +52,7 @@ impl Workspace {
                 v_flex()
                     .gap_1()
                     .child(div().text_xs().text_color(muted).child("Add the SDK"))
-                    .child(code_block(self.language.install(), cx)),
+                    .child(code_block("install-code", self.language.install(), cx)),
             )
             .child(
                 v_flex()
@@ -74,7 +74,7 @@ impl Workspace {
                                     .value(code.clone()),
                             ),
                     )
-                    .child(code_block(code, cx)),
+                    .child(code_block("session-code", code, cx)),
             )
             .child(
                 v_flex()

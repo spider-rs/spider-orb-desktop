@@ -28,6 +28,7 @@ impl Workspace {
     pub(crate) fn rail(
         &self,
         list: &[SessionSnapshot],
+        narrow: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let theme = cx.theme();
@@ -38,11 +39,13 @@ impl Workspace {
             .map(|session| {
                 let id = session.id;
                 let selected = self.selected == Some(id);
+                let line = || div().overflow_hidden().whitespace_nowrap().text_ellipsis();
                 h_flex()
                     .id(("session", id.0))
-                    .h(px(34.))
-                    .px_2()
-                    .gap_2()
+                    .h(px(46.))
+                    .pl(px(10.))
+                    .pr_1()
+                    .gap(px(10.))
                     .rounded(theme.radius)
                     .cursor_pointer()
                     .when(selected, |row| row.bg(theme.list_active))
@@ -56,22 +59,17 @@ impl Workspace {
                             .bg(state_colour(&session.state, theme)),
                     )
                     .child(
-                        div()
+                        v_flex()
                             .flex_1()
                             .min_w_0()
-                            .text_sm()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .child(words::row_title(session)),
+                            .child(line().text_sm().child(words::row_title(session)))
+                            .child(
+                                line()
+                                    .text_xs()
+                                    .text_color(muted)
+                                    .child(words::row_detail(session)),
+                            ),
                     )
-                    .children(session.credits_used.map(|used| {
-                        div()
-                            .flex_shrink_0()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(words::credits(used))
-                    }))
                     .child(
                         Button::new(("close-session", id.0))
                             .ghost()
@@ -87,9 +85,15 @@ impl Workspace {
             })
             .collect();
         let left = words::credits_left(list, selected_at);
+        let amount = |label: &'static str, credits: f64| {
+            h_flex()
+                .justify_between()
+                .child(div().text_color(muted).child(label))
+                .child(words::credits(credits))
+        };
         v_flex()
             .flex_shrink_0()
-            .w(px(232.))
+            .w(px(if narrow { 200. } else { 240. }))
             .border_r_1()
             .border_color(theme.border)
             .child(
@@ -140,12 +144,10 @@ impl Workspace {
                     .border_t_1()
                     .border_color(theme.border)
                     .text_xs()
-                    .child(
-                        h_flex()
-                            .justify_between()
-                            .child(div().text_color(muted).child("Credits left"))
-                            .child(left.map_or_else(|| "Not known yet".to_owned(), words::credits)),
-                    )
+                    .child(amount("Credits used", words::credits_used(list)))
+                    // The service does not always say what is left, so the line is
+                    // there only when it has.
+                    .children(left.map(|left| amount("Credits left", left)))
                     .child(
                         h_flex()
                             .gap_3()

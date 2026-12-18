@@ -8,6 +8,8 @@ mod new_session;
 mod panel;
 mod picture;
 mod rail;
+#[cfg(feature = "shots")]
+mod shots;
 mod snippet;
 mod start;
 mod theme;
@@ -30,6 +32,7 @@ actions!(
     orb,
     [
         About,
+        PageTab,
         ChangeKey,
         CloseSession,
         FocusAddress,
@@ -93,16 +96,29 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(close_session, CloseSession, None),
         KeyBinding::new(focus_address, FocusAddress, None),
         KeyBinding::new(reload, Reload, None),
+        // The window moves its own focus with Tab. On the picture the key goes to
+        // the page, and Shift-Tab is left as the way back out.
+        KeyBinding::new("tab", PageTab, Some(viewer::PICTURE)),
     ]);
 }
 
 fn open_window(launch: Launch, cx: &mut App) {
+    // A run that takes pictures names its own size and scheme, and shows no window.
+    #[cfg(feature = "shots")]
+    let (window_size, dark, hidden) = match &launch.shots {
+        Some(plan) => (plan.window, Some(plan.dark), true),
+        None => (size(px(1320.), px(840.)), None, false),
+    };
+    #[cfg(not(feature = "shots"))]
+    let (window_size, dark, hidden) = (size(px(1320.), px(840.)), None, false);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
             None,
-            size(px(1320.), px(840.)),
+            window_size,
             cx,
         ))),
+        show: !hidden,
+        focus: !hidden,
         window_min_size: Some(size(px(940.), px(560.))),
         titlebar: Some(TitlebarOptions {
             title: Some(APP_NAME.into()),
@@ -110,10 +126,10 @@ fn open_window(launch: Launch, cx: &mut App) {
         }),
         ..TitleBar::window_options()
     };
-    let opened = cx.open_window(options, |window, cx| {
-        theme::follow_system(window, cx);
+    let opened = cx.open_window(options, move |window, cx| {
+        theme::apply(dark, window, cx);
         window
-            .observe_window_appearance(theme::follow_system)
+            .observe_window_appearance(move |window, cx| theme::apply(dark, window, cx))
             .detach();
         let view = cx.new(|cx| OrbApp::new(launch, window, cx));
         cx.new(|cx| Root::new(view, window, cx))
@@ -128,8 +144,18 @@ fn open_window(launch: Launch, cx: &mut App) {
 }
 
 fn main() {
+    // A run that takes pictures is started with settings for the system on its
+    // command line, not with options for the app.
+    #[cfg(feature = "shots")]
+    let plan = shots::Plan::from_env();
+    #[cfg(feature = "shots")]
+    let taking_pictures = plan.is_some();
+    #[cfg(not(feature = "shots"))]
+    let taking_pictures = false;
+
     match std::env::args().nth(1).as_deref() {
         None => {}
+        Some(_) if taking_pictures => {}
         Some("--version" | "-V") => {
             println!("{APP_NAME} {}", env!("CARGO_PKG_VERSION"));
             return;
@@ -143,6 +169,21 @@ fn main() {
             std::process::exit(2);
         }
     }
+    #[cfg(feature = "shots")]
+    let launch = match plan {
+        // Pictures are taken with no key from this computer and no real service.
+        Some(plan) => Launch {
+            key: None,
+            server_url: None,
+            shots: Some(plan),
+        },
+        None => Launch {
+            key: key::load(),
+            server_url: server_url(std::env::var(SERVER_ENV).ok()),
+            shots: None,
+        },
+    };
+    #[cfg(not(feature = "shots"))]
     let launch = Launch {
         key: key::load(),
         server_url: server_url(std::env::var(SERVER_ENV).ok()),
@@ -158,7 +199,11 @@ fn main() {
             bind_keys(cx);
             cx.set_menus(menus());
             open_window(launch, cx);
-            cx.activate(true);
+            // A run that takes pictures stays out of the way of whoever is at the
+            // computer.
+            if !taking_pictures {
+                cx.activate(true);
+            }
         });
 }
 

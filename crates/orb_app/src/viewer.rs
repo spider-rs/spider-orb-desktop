@@ -11,11 +11,14 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::progress::Progress;
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
-use orb_core::{Command, SessionSnapshot, SessionState};
+use orb_core::{Command, SessionSnapshot, SessionState, links};
 
 use crate::input_map::{self, Area, Fit};
 use crate::words;
 use crate::workspace::{Workspace, WorkspaceEvent};
+
+/// The key context of the picture, for the keys that mean something else there.
+pub const PICTURE: &str = "Picture";
 
 /// The shortest pause between two pointer positions sent to the page.
 const HOVER_PAUSE: Duration = Duration::from_millis(120);
@@ -133,7 +136,11 @@ impl Workspace {
             .flex_1()
             .min_w_0()
             .bg(ground)
+            .key_context(PICTURE)
             .track_focus(&self.picture_focus)
+            .on_action(cx.listener(|this, _: &crate::PageTab, _, _| {
+                this.send(Command::Key("Tab".to_owned()));
+            }))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_move(
                 cx.listener(|this, event: &MouseMoveEvent, _, _| this.on_mouse_move(event)),
@@ -144,7 +151,14 @@ impl Workspace {
             )
             .child(
                 canvas(
-                    move |bounds, _, _| area.set(Some(area_of(bounds))),
+                    move |bounds, window, _| {
+                        let now = Some(area_of(bounds));
+                        if area.get() != now {
+                            area.set(now);
+                            // The view reads the area to size the remote page.
+                            window.request_animation_frame();
+                        }
+                    },
                     move |bounds, _, window, cx| {
                         let Some((image, width, height)) = shown else {
                             return;
@@ -230,6 +244,13 @@ impl Workspace {
                                 cx.emit(WorkspaceEvent::ChangeKey);
                             }),
                         ));
+                    }
+                    if words::is_out_of_credits(&session.state) {
+                        buttons.push(
+                            Button::new("add-credits-note")
+                                .label("Add credits")
+                                .on_click(|_, _, cx| cx.open_url(links::CREDITS)),
+                        );
                     }
                     ("This session failed".into(), Some(reason.clone()), buttons)
                 }

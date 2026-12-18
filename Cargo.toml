@@ -34,6 +34,11 @@ gpui = "=0.3.0"
 gpui_platform = { version = "=0.3.0", features = ["font-kit", "runtime_shaders", "wayland", "x11"] }
 gpui-component = "1.0.0"
 gpui-kit-assets = "1.0.0"
+# Only the window's `shots` feature uses this, to draw and save pictures.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+# Also only for `shots`. In a debug build the icons are read from the folder they
+# were built from, which is not there when the program runs on another machine.
+rust-embed = { version = "8.7", features = ["debug-embed"] }
 
 [profile.dev]
 debug = "line-tables-only"

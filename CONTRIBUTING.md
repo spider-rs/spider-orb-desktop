@@ -35,6 +35,21 @@ cargo test --workspace
 
 Tests never call the real service. Do not add one that needs a key.
 
+## Pictures of the window
+
+If you change how the window looks, look at it. The `shots` feature makes the app
+draw each of its states to a PNG and quit. It works against `orb_fixture`, so it
+needs no key and shows no window.
+
+```bash
+cargo build -p orb_app --features shots
+SPIDER_ORB_SHOTS=/tmp/shots target/debug/spider-orb -NSAppSleepDisabled YES
+SPIDER_ORB_SHOTS=/tmp/shots SPIDER_ORB_SHOTS_THEME=dark target/debug/spider-orb -NSAppSleepDisabled YES
+```
+
+`SPIDER_ORB_SHOTS_SIZE=940x700` sets the window size. The pictures in `docs/` come
+from these runs at 1280x820. Never turn the feature on in a release build.
+
 ## Rules for dependencies
 
 Every dependency comes from crates.io. A git or path dependency outside this

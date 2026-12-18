@@ -19,12 +19,15 @@ pub struct Launch {
     pub key: Option<(String, Source)>,
     /// Another address for the browser service. Only tests set one.
     pub server_url: Option<String>,
+    /// The pictures to take of the window, in a build made for that.
+    #[cfg(feature = "shots")]
+    pub shots: Option<crate::shots::Plan>,
 }
 
 pub struct OrbApp {
-    server_url: Option<String>,
+    pub(crate) server_url: Option<String>,
     key_source: Option<Source>,
-    workspace: Option<Entity<Workspace>>,
+    pub(crate) workspace: Option<Entity<Workspace>>,
     /// Shown over the session view while it is there: on first run, and while the
     /// person changes their key.
     start: Option<Entity<StartView>>,
@@ -79,6 +82,13 @@ impl OrbApp {
             Some((key, source)) => this.open_workspace(key, source, window, cx),
             None => this.show_start(None, window, cx),
         }
+        #[cfg(feature = "shots")]
+        if let Some(plan) = launch.shots {
+            cx.spawn_in(window, async move |this, cx| {
+                crate::shots::run(this, plan, cx).await;
+            })
+            .detach();
+        }
         this
     }
 
@@ -128,7 +138,7 @@ impl OrbApp {
     }
 
     /// Open the session view on a key. Sessions that ran on another key are closed.
-    fn open_workspace(
+    pub(crate) fn open_workspace(
         &mut self,
         key: String,
         source: Source,
@@ -196,6 +206,29 @@ impl OrbApp {
     }
 }
 
+/// Stand-ins for the window's own buttons. The system draws the real ones over the
+/// title bar, so a picture taken from the app's renderer has a gap where they sit.
+#[cfg(all(feature = "shots", target_os = "macos"))]
+fn window_buttons() -> Option<gpui::Div> {
+    use gpui::{px, rgb};
+    let button = |colour: u32| div().size(px(12.)).rounded_full().bg(rgb(colour));
+    Some(
+        h_flex()
+            .absolute()
+            .top(px(11.))
+            .left(px(11.))
+            .gap(px(8.))
+            .child(button(0xff5f57))
+            .child(button(0xfebc2e))
+            .child(button(0x28c840)),
+    )
+}
+
+#[cfg(not(all(feature = "shots", target_os = "macos")))]
+fn window_buttons() -> Option<gpui::Div> {
+    None
+}
+
 impl Render for OrbApp {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
@@ -211,6 +244,7 @@ impl Render for OrbApp {
             .text_color(theme.foreground)
             // The title bar holds the name and nothing to type into.
             .child(TitleBar::new().child(div().text_sm().text_color(muted).child(APP_NAME)))
+            .children(window_buttons())
             .child(div().flex_1().min_h_0().child(body))
     }
 }
@@ -237,6 +271,8 @@ mod tests {
             let launch = Launch {
                 key: None,
                 server_url: None,
+                #[cfg(feature = "shots")]
+                shots: None,
             };
             let app = cx.new(|cx| OrbApp::new(launch, window, cx));
             *keep.borrow_mut() = Some(app.clone());
