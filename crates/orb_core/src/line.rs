@@ -56,15 +56,37 @@ impl Line {
     /// of its kind joins it, since only where they lead matters. Typed text is never
     /// joined: a page may move on after each character.
     pub(crate) fn push(&mut self, message: Msg) {
+        // A wheel turned while the pointer moves sends a movement, a turn, a movement, a
+        // turn. Those at the end of the line are looked through together, so each new
+        // one still finds its kind and the line stays two long.
+        if let Msg::Command(next @ (Command::Scroll { .. } | Command::Hover { .. })) = &message {
+            let moving = |message: &Msg| {
+                matches!(
+                    message,
+                    Msg::Command(Command::Scroll { .. } | Command::Hover { .. })
+                )
+            };
+            for waiting in self.0.iter_mut().rev().take_while(|waiting| moving(waiting)) {
+                let Msg::Command(waiting) = waiting else {
+                    break;
+                };
+                match (&mut *waiting, next) {
+                    (Command::Scroll { dx, dy }, Command::Scroll { dx: x, dy: y }) => {
+                        *dx += x;
+                        *dy += y;
+                        return;
+                    }
+                    (Command::Hover { .. }, Command::Hover { .. }) => {
+                        *waiting = next.clone();
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+        }
         if let (Some(Msg::Command(last)), Msg::Command(next)) = (self.0.back_mut(), &message) {
             match (&mut *last, next) {
-                (Command::Scroll { dx, dy }, Command::Scroll { dx: x, dy: y }) => {
-                    *dx += x;
-                    *dy += y;
-                    return;
-                }
-                (Command::Hover { .. }, Command::Hover { .. })
-                | (Command::Resize { .. }, Command::Resize { .. })
+                (Command::Resize { .. }, Command::Resize { .. })
                 | (Command::SetLive(_), Command::SetLive(_)) => {
                     *last = next.clone();
                     return;
@@ -180,6 +202,25 @@ mod tests {
                 Command::Scroll { dx: 3., dy: 90. },
                 click,
                 Command::Scroll { dx: 1., dy: 30. }
+            ]
+        );
+    }
+
+    #[test]
+    fn a_wheel_turned_while_the_pointer_moves_stays_two_long() {
+        let line = line([
+            Command::Hover { x: 1., y: 1. },
+            Command::Scroll { dx: 0., dy: 30. },
+            Command::Hover { x: 2., y: 2. },
+            Command::Scroll { dx: 0., dy: 30. },
+            Command::Hover { x: 3., y: 3. },
+            Command::Scroll { dx: 0., dy: 30. },
+        ]);
+        assert_eq!(
+            commands(line),
+            [
+                Command::Hover { x: 3., y: 3. },
+                Command::Scroll { dx: 0., dy: 90. }
             ]
         );
     }

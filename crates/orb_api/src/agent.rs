@@ -77,10 +77,8 @@ pub(crate) async fn navigate(
     id: SessionId,
     url: String,
 ) -> Result<SessionSnapshot, Failure> {
-    sessions.send(id, Command::Navigate(url));
-    // Commands and requests of a session run in order, so the answer to this
-    // request arrives only after the page has loaded. The HTML itself is not used.
-    within(sessions.request(id, Request::Html)).await?;
+    // The answer comes when the load has run to its end, with nothing sent back.
+    within(sessions.run(id, Command::Navigate(url))).await?;
     loaded(sessions, id)?;
     sessions
         .get(id)
