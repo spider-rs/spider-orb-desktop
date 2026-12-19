@@ -32,8 +32,6 @@ const TICK: Duration = Duration::from_millis(500);
 const QUICK: Duration = Duration::from_secs(3);
 /// A screencast that shows nothing for this long is taken to be unsupported.
 const SCREENCAST_GRACE: Duration = Duration::from_secs(3);
-/// The screencast is never acknowledged faster than this, about 15 pictures a second.
-const SCREENCAST_GAP: Duration = Duration::from_millis(66);
 /// How long a load started by back, forward or reload may take to settle.
 const SETTLE: Duration = Duration::from_secs(10);
 const READ_PAGE: &str = "JSON.stringify([location.href, document.title])";
@@ -1016,21 +1014,21 @@ impl Conn {
         // Where pictures come from can change while this waits, so it looks again.
         let mut look = tokio::time::interval(TICK / 2);
         look.set_missed_tick_behavior(MissedTickBehavior::Skip);
-        let gap = SCREENCAST_GAP.min(self.frame_interval);
-        let mut next_ack = Instant::now();
         let mut next_poll = Instant::now();
         loop {
             let polling = entry.live() && entry.pictures() == Pictures::Polling;
             tokio::select! {
                 _ = look.tick() => {}
                 Some(session) = acks.recv() => {
-                    // The browser sends the next picture only after this, so the
-                    // wait here is what sets the pace.
-                    sleep_until(next_ack).await;
-                    next_ack = Instant::now() + gap;
+                    // The browser sends the next picture only after this, so it goes
+                    // out at once and nothing waits for its answer. The browser sets
+                    // the pace, and only the newest picture is ever drawn.
                     if entry.live() && entry.pictures() == Pictures::Screencast {
-                        let ack = json!({ "sessionId": session });
-                        let _ = timeout(QUICK, self.link.command("Page.screencastFrameAck", ack)).await;
+                        let link = Arc::clone(&self.link);
+                        tokio::spawn(async move {
+                            let ack = json!({ "sessionId": session });
+                            let _ = timeout(QUICK, link.command("Page.screencastFrameAck", ack)).await;
+                        });
                     }
                 }
                 _ = sleep_until(next_poll), if polling => {
