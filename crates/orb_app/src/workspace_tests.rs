@@ -345,3 +345,45 @@ fn the_page_is_sized_to_fill_the_picture_area(cx: &mut TestAppContext) {
     assert_eq!(sizes().len(), asked);
     workspace.read_with(cx, |workspace, _| workspace.close_all());
 }
+
+#[gpui::test]
+fn hiding_the_side_panel_gives_the_page_its_room(cx: &mut TestAppContext) {
+    let fixture = Fixture::start();
+    let (workspace, cx) = view(&fixture, cx);
+    open_home(&workspace, cx);
+    let width = |cx: &mut VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| {
+            workspace
+                .picture_area
+                .get()
+                .and_then(input_map::page_size)
+                .map(|(width, _)| width)
+        })
+    };
+    let resized_to = |width: u32| {
+        fixture
+            .calls_to(RESIZE)
+            .last()
+            .and_then(|call| call.get("width").and_then(Value::as_u64))
+            == Some(u64::from(width))
+    };
+    let shown = width(cx).expect("the area is laid out");
+
+    workspace.update(cx, |workspace, cx| workspace.toggle_panel(cx));
+    draw(cx);
+    let hidden = width(cx).expect("the area is laid out");
+    assert!(hidden > shown, "{hidden} is not wider than {shown}");
+    wait(cx, "the page to be widened", |cx| {
+        cx.executor().advance_clock(RESIZE_PAUSE * 2);
+        resized_to(hidden)
+    });
+
+    workspace.update(cx, |workspace, cx| workspace.toggle_panel(cx));
+    draw(cx);
+    assert_eq!(width(cx), Some(shown));
+    wait(cx, "the page to be narrowed again", |cx| {
+        cx.executor().advance_clock(RESIZE_PAUSE * 2);
+        resized_to(shown)
+    });
+    workspace.read_with(cx, |workspace, _| workspace.close_all());
+}
